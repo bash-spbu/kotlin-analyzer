@@ -253,18 +253,42 @@ pub(crate) fn own_frames(backtrace: &str, limit: usize) -> Vec<Frame> {
 /// A location in this program's source, from `crates/` on (whatever the
 /// build machine's directory was).
 pub(crate) fn source_location(location: &str) -> String {
+    // Windows writes `crates\kotlin-analyzer\…` and `C:\…`: one spelling.
+    let location = location.replace('\\', "/");
     match location.find("crates/") {
         Some(start) => location[start..].to_owned(),
-        None => Path::new(location.split(':').next().unwrap_or(""))
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        // Another crate's file: its name, without its directories (which
+        // may start with a drive, `C:`) or its `:line`.
+        None => {
+            let file = location.rsplit('/').next().unwrap_or("");
+            file.split(':').next().unwrap_or("").to_owned()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_location_is_spelled_alike_on_every_system() {
+        assert_eq!(
+            source_location(r"crates\kotlin-analyzer\src\server\handlers.rs"),
+            "crates/kotlin-analyzer/src/server/handlers.rs"
+        );
+        assert_eq!(
+            source_location("/home/me/kotlin-analyzer/crates/ide/src/hover.rs"),
+            "crates/ide/src/hover.rs"
+        );
+        assert_eq!(
+            source_location(r"C:\Users\me\.cargo\registry\src\salsa-0.28.5\src\function.rs:12"),
+            "function.rs"
+        );
+        assert_eq!(
+            source_location("/Users/me/.cargo/registry/src/salsa-0.28.5/src/function.rs:12"),
+            "function.rs"
+        );
+    }
 
     #[test]
     fn a_scrubbed_message_keeps_its_words_but_not_what_it_quotes_or_paths() {

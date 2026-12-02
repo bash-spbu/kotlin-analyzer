@@ -39,8 +39,12 @@ impl Client {
         initialization_options: Value,
         offered: Value,
     ) -> (Client, Value) {
-        let java = project_model::jdk::JavaEnvironment::current();
-        Client::start_with_java(root, initialization_options, offered, java)
+        Client::start_with_java(
+            root,
+            initialization_options,
+            offered,
+            java_on_path_only(root),
+        )
     }
 
     /// A client whose server looks for the JDK in `java`.
@@ -1379,6 +1383,19 @@ fn once_loading_and_checking_are_over_the_status_bar_says_all_is_set_for_a_momen
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// The tests' machine: a `java` on `PATH` and no JDK home to index — the
+/// same wherever the tests run (a CI's `JAVA_HOME` would add the JDK's
+/// classes to every answer).
+fn java_on_path_only(root: &Path) -> project_model::jdk::JavaEnvironment {
+    let bin = root.join("java-on-path");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join(project_model::jdk::JAVA_EXECUTABLE), "").unwrap();
+    project_model::jdk::JavaEnvironment {
+        path: vec![bin],
+        ..no_jdk(root)
+    }
+}
+
 /// A machine without a JDK: no `JAVA_HOME`, no `java` on `PATH`, an empty
 /// home.
 fn no_jdk(root: &Path) -> project_model::jdk::JavaEnvironment {
@@ -1486,7 +1503,13 @@ fn with_a_jdk_the_server_asks_nothing_and_offers_no_download() {
     let root = workspace("has-jdk");
     let java_home = root.join("jdk");
     std::fs::create_dir_all(java_home.join("bin")).unwrap();
-    std::fs::write(java_home.join("bin/java"), "").unwrap();
+    std::fs::write(
+        java_home
+            .join("bin")
+            .join(project_model::jdk::JAVA_EXECUTABLE),
+        "",
+    )
+    .unwrap();
     let java = project_model::jdk::JavaEnvironment {
         java_home: Some(java_home),
         ..no_jdk(&root)
