@@ -489,7 +489,13 @@ mod tests {
             program: Program::at(PathBuf::from("/tools/ktfmt-0.65-with-dependencies.jar")),
         };
         let command = ktfmt.command();
-        assert!(command.get_program().to_string_lossy().ends_with("java"));
+        let program = PathBuf::from(command.get_program());
+        assert_eq!(
+            program.file_stem().unwrap(),
+            "java",
+            "{}",
+            program.display()
+        );
         let arguments: Vec<_> = command.get_args().collect();
         assert_eq!(
             arguments,
@@ -506,12 +512,15 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn shell(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg(script);
         command
     }
 
+    // The formatters are shell scripts.
+    #[cfg(unix)]
     #[test]
     fn a_formatter_gets_the_text_on_stdin_and_its_failures_are_told_apart() {
         let big = "x".repeat(1 << 18);

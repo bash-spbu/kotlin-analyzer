@@ -452,10 +452,9 @@ impl DebugSession {
     /// `shop/Checkout.kt:12 checkout (shop.CheckoutKt)`.
     fn frame_line(&self, frame: &debugger::Frame) -> String {
         let place = match (&frame.path, frame.line) {
-            (Some(path), Some(line)) => format!(
-                "{}:{line}",
-                path.strip_prefix(&self.root).unwrap_or(path).display()
-            ),
+            (Some(path), Some(line)) => {
+                format!("{}:{line}", super::protocol::shown_path(path, &self.root))
+            }
             (None, Some(line)) => format!("{}:{line}", frame.source_name.as_deref().unwrap_or("?")),
             _ => "(no line)".to_owned(),
         };
@@ -505,11 +504,7 @@ impl DebugSession {
                 format!(
                     "{}: {}:{}{checks}{}",
                     breakpoint.id,
-                    breakpoint
-                        .path
-                        .strip_prefix(&self.root)
-                        .unwrap_or(&breakpoint.path)
-                        .display(),
+                    super::protocol::shown_path(&breakpoint.path, &self.root),
                     breakpoint.line,
                     if breakpoint.verified {
                         ""

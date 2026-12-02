@@ -301,7 +301,10 @@ impl Client {
 }
 
 fn uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    super::convert::uri_of(path)
+        .expect("an absolute path")
+        .as_str()
+        .to_owned()
 }
 
 fn workspace(name: &str) -> PathBuf {

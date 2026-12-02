@@ -129,6 +129,20 @@ pub(crate) fn read_line<T: for<'de> Deserialize<'de>>(
 pub(crate) const SOCKET_PATH_LIMIT: usize = 103;
 
 /// Where hosts listen: `<cache>/kotlin-analyzer/agent`.
+/// `path` as an answer shows it: relative to `root` when inside it, its
+/// parts joined with `/` whatever the system (`src/main/kotlin/A.kt`, as an
+/// agent writes a path back); else as the system writes it.
+pub(crate) fn shown_path(path: &Path, root: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) => relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 pub(crate) fn default_socket_directory() -> Option<PathBuf> {
     crate::server::cache_directory().map(|cache| cache.join("agent"))
 }
@@ -236,5 +250,14 @@ mod tests {
             socket_path(sockets, &root.join("."))
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_path_inside_the_root_is_shown_relative_with_slashes() {
+        let root = std::env::temp_dir().join("shown-root");
+        let inside = root.join("src").join("main").join("A.kt");
+        assert_eq!(shown_path(&inside, &root), "src/main/A.kt");
+        let outside = std::env::temp_dir().join("elsewhere").join("B.kt");
+        assert_eq!(shown_path(&outside, &root), outside.display().to_string());
     }
 }

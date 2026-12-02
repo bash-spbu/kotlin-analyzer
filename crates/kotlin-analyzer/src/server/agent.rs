@@ -368,10 +368,7 @@ impl Answers<'_> {
 
     /// `path` relative to the root when inside it.
     fn shown(&self, path: &Path) -> String {
-        path.strip_prefix(self.root)
-            .unwrap_or(path)
-            .display()
-            .to_string()
+        crate::agent::protocol::shown_path(path, self.root)
     }
 }
 
