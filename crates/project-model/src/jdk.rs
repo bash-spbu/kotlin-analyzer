@@ -1,5 +1,6 @@
 //! Where a JDK is (`docs/spec/jdk.md`): the one `JAVA_HOME` names, `java`
-//! on `PATH`, or one downloaded to `~/.jdks`.
+//! on `PATH`, or one downloaded to `~/.jdks`; for a program that runs on
+//! some releases only, another installed one when that one can't run it.
 
 use std::path::{Path, PathBuf};
 
@@ -37,13 +38,31 @@ pub enum JavaRuntime {
     OnPath,
     /// A JDK in `~/.jdks`: programs get `JAVA_HOME` set to it.
     Downloaded(PathBuf),
+    /// An installed JDK chosen over the one above because a program can't
+    /// run on that one: programs get `JAVA_HOME` set to it.
+    Chosen(PathBuf),
+}
+
+/// The feature releases a program runs on, `oldest..=newest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Releases {
+    pub oldest: u32,
+    pub newest: u32,
+}
+
+impl Releases {
+    pub fn contains(&self, release: u32) -> bool {
+        (self.oldest..=self.newest).contains(&release)
+    }
 }
 
 impl JavaRuntime {
     /// The JDK's home, when known.
     pub fn home(&self) -> Option<&Path> {
         match self {
-            JavaRuntime::JavaHome(home) | JavaRuntime::Downloaded(home) => Some(home),
+            JavaRuntime::JavaHome(home)
+            | JavaRuntime::Downloaded(home)
+            | JavaRuntime::Chosen(home) => Some(home),
             JavaRuntime::OnPath => None,
         }
     }
@@ -52,7 +71,7 @@ impl JavaRuntime {
     /// already give it.
     pub fn java_home_to_set(&self) -> Option<&Path> {
         match self {
-            JavaRuntime::Downloaded(home) => Some(home),
+            JavaRuntime::Downloaded(home) | JavaRuntime::Chosen(home) => Some(home),
             JavaRuntime::JavaHome(_) | JavaRuntime::OnPath => None,
         }
     }
@@ -66,9 +85,9 @@ impl JavaRuntime {
     }
 }
 
-/// A JDK in `~/.jdks`.
+/// A JDK found in a directory JDKs are installed into.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DownloadedJdk {
+pub struct InstalledJdk {
     pub home: PathBuf,
     /// The feature release (`21`), from the `release` file.
     pub release: u32,
@@ -120,49 +139,83 @@ impl JavaEnvironment {
         Some(JavaRuntime::Downloaded(newest.home))
     }
 
+    /// The `java` a program that runs on `releases` only should run on:
+    /// [`JavaEnvironment::runtime`]'s when it's one of them (or its release
+    /// isn't known), else the newest installed JDK that is, else
+    /// `runtime`'s anyway — the program then says what it needs.
+    pub fn runtime_within(&self, releases: Releases) -> Option<JavaRuntime> {
+        let default = self.runtime()?;
+        let default_cannot_run = self
+            .release_of(&default)
+            .is_some_and(|release| !releases.contains(release));
+        if !default_cannot_run {
+            return Some(default);
+        }
+        let fitting = self
+            .installed_jdks()
+            .into_iter()
+            .find(|jdk| releases.contains(jdk.release));
+        Some(fitting.map_or(default, |jdk| JavaRuntime::Chosen(jdk.home)))
+    }
+
+    /// The feature release `runtime` runs, when it can be told: `java` on
+    /// `PATH` is followed through its links to its JDK, and macOS's stub
+    /// runs the newest JDK installed for it.
+    fn release_of(&self, runtime: &JavaRuntime) -> Option<u32> {
+        if let Some(home) = runtime.home() {
+            return feature_release(home);
+        }
+        let java = self.java_on_path()?;
+        if let Some(stub) = self.macos_stub.as_ref().filter(|stub| stub.java == java) {
+            return stub.jdks().into_iter().next().map(|jdk| jdk.release);
+        }
+        let target = std::fs::canonicalize(java).ok()?;
+        feature_release(target.parent()?.parent()?)
+    }
+
+    /// The JDKs in `~/.jdks` and, on macOS, its JDK directories, the
+    /// newest release first.
+    pub fn installed_jdks(&self) -> Vec<InstalledJdk> {
+        let mut jdks = self.downloaded_jdks();
+        if let Some(stub) = &self.macos_stub {
+            jdks.extend(stub.jdks());
+        }
+        sort_newest_first(&mut jdks);
+        jdks.dedup_by(|first, second| first.home == second.home);
+        jdks
+    }
+
     /// `~/.jdks`, where JDKs are downloaded to.
     pub fn jdks_directory(&self) -> Option<PathBuf> {
         Some(self.home.as_ref()?.join(".jdks"))
     }
 
     /// The JDKs in `~/.jdks`, the newest release first.
-    pub fn downloaded_jdks(&self) -> Vec<DownloadedJdk> {
-        let Some(directory) = self.jdks_directory() else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return Vec::new();
-        };
-        let mut jdks: Vec<DownloadedJdk> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let home = jdk_home_in(&entry.path())?;
-                let release = feature_release(&home)?;
-                Some(DownloadedJdk { home, release })
-            })
-            .collect();
-        jdks.sort_by(|first, second| {
-            second
-                .release
-                .cmp(&first.release)
-                .then_with(|| first.home.cmp(&second.home))
-        });
+    pub fn downloaded_jdks(&self) -> Vec<InstalledJdk> {
+        let mut jdks = self
+            .jdks_directory()
+            .map(|directory| jdks_in(&directory))
+            .unwrap_or_default();
+        sort_newest_first(&mut jdks);
         jdks
     }
 
     fn has_java_on_path(&self) -> bool {
-        let Some(java) = self
-            .path
-            .iter()
-            .map(|directory| directory.join(JAVA_EXECUTABLE))
-            .find(|java| java.is_file())
-        else {
+        let Some(java) = self.java_on_path() else {
             return false;
         };
         match &self.macos_stub {
             Some(stub) if stub.java == java => stub.runs_a_jdk(),
             _ => true,
         }
+    }
+
+    /// The first `java` on `PATH`.
+    fn java_on_path(&self) -> Option<PathBuf> {
+        self.path
+            .iter()
+            .map(|directory| directory.join(JAVA_EXECUTABLE))
+            .find(|java| java.is_file())
     }
 }
 
@@ -175,6 +228,41 @@ impl MacOsStub {
             .flat_map(|entries| entries.flatten())
             .any(|entry| jdk_home_in(&entry.path()).is_some())
     }
+
+    /// The JDKs installed for the stub, the newest release first.
+    fn jdks(&self) -> Vec<InstalledJdk> {
+        let mut jdks: Vec<InstalledJdk> = self
+            .installed_jdks
+            .iter()
+            .flat_map(|directory| jdks_in(directory))
+            .collect();
+        sort_newest_first(&mut jdks);
+        jdks
+    }
+}
+
+/// The JDKs directly in `directory`, each a JDK home or a macOS bundle.
+fn jdks_in(directory: &Path) -> Vec<InstalledJdk> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let home = jdk_home_in(&entry.path())?;
+            let release = feature_release(&home)?;
+            Some(InstalledJdk { home, release })
+        })
+        .collect()
+}
+
+fn sort_newest_first(jdks: &mut [InstalledJdk]) {
+    jdks.sort_by(|first, second| {
+        second
+            .release
+            .cmp(&first.release)
+            .then_with(|| first.home.cmp(&second.home))
+    });
 }
 
 /// The JDK home in `directory`: itself, or its macOS bundle's
@@ -205,11 +293,12 @@ pub fn feature_release(home: &Path) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_jdks {
+    use super::JAVA_EXECUTABLE;
+    use std::path::{Path, PathBuf};
 
     /// A fake JDK at `directory` (`bin/java`, a `release` file).
-    fn fake_jdk(directory: &Path, version: &str) {
+    pub(crate) fn fake_jdk(directory: &Path, version: &str) {
         std::fs::create_dir_all(directory.join("bin")).unwrap();
         std::fs::write(directory.join("bin").join(JAVA_EXECUTABLE), "").unwrap();
         std::fs::write(
@@ -219,13 +308,19 @@ mod tests {
         .unwrap();
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let directory =
             std::env::temp_dir().join(format!("kotlin-analyzer-jdk-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         directory
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_jdks::{fake_jdk, scratch};
+    use super::*;
 
     #[test]
     fn java_home_comes_first_then_path_then_the_newest_downloaded_jdk() {
@@ -306,6 +401,98 @@ mod tests {
             "21.0.5",
         );
         assert_eq!(stub_only.runtime(), Some(JavaRuntime::OnPath));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_jdk_a_program_cannot_run_on_gives_way_to_an_installed_one_it_can() {
+        let root = scratch("within");
+        let home = root.join("user");
+        fake_jdk(&root.join("java-home"), "25.0.1");
+        fake_jdk(&home.join(".jdks/temurin-17.0.9"), "17.0.9");
+        fake_jdk(&home.join(".jdks/temurin-21.0.5"), "21.0.5");
+        fake_jdk(
+            &root.join("JavaVirtualMachines/zulu-19.jdk/Contents/Home"),
+            "19.0.2",
+        );
+        let environment = JavaEnvironment {
+            java_home: Some(root.join("java-home")),
+            path: Vec::new(),
+            home: Some(home.clone()),
+            macos_stub: Some(MacOsStub {
+                java: root.join("no-stub"),
+                installed_jdks: vec![root.join("JavaVirtualMachines")],
+            }),
+        };
+        let up_to_19 = Releases {
+            oldest: 8,
+            newest: 19,
+        };
+        let chosen = environment.runtime_within(up_to_19).unwrap();
+        assert_eq!(
+            chosen,
+            JavaRuntime::Chosen(root.join("JavaVirtualMachines/zulu-19.jdk/Contents/Home")),
+            "the newest installed JDK the program runs on"
+        );
+        assert_eq!(chosen.java_home_to_set(), chosen.home());
+
+        let up_to_25 = Releases {
+            oldest: 17,
+            newest: 25,
+        };
+        assert_eq!(
+            environment.runtime_within(up_to_25),
+            Some(JavaRuntime::JavaHome(root.join("java-home"))),
+            "JAVA_HOME's JDK runs it"
+        );
+
+        let only_9 = Releases {
+            oldest: 9,
+            newest: 9,
+        };
+        assert_eq!(
+            environment.runtime_within(only_9),
+            Some(JavaRuntime::JavaHome(root.join("java-home"))),
+            "nothing fits: the usual JDK, and the program says what it needs"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_on_the_path_is_followed_to_its_jdk_for_its_release() {
+        let root = scratch("on-path");
+        let home = root.join("user");
+        fake_jdk(&root.join("jdk-25"), "25.0.1");
+        fake_jdk(&home.join(".jdks/temurin-17.0.9"), "17.0.9");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("jdk-25/bin").join(JAVA_EXECUTABLE),
+            root.join("bin").join(JAVA_EXECUTABLE),
+        )
+        .unwrap();
+        let environment = JavaEnvironment {
+            java_home: None,
+            path: vec![root.join("bin")],
+            home: Some(home.clone()),
+            macos_stub: None,
+        };
+        let up_to_19 = Releases {
+            oldest: 8,
+            newest: 19,
+        };
+        assert_eq!(
+            environment.runtime_within(up_to_19),
+            Some(JavaRuntime::Chosen(home.join(".jdks/temurin-17.0.9")))
+        );
+        let up_to_25 = Releases {
+            oldest: 17,
+            newest: 25,
+        };
+        assert_eq!(
+            environment.runtime_within(up_to_25),
+            Some(JavaRuntime::OnPath)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

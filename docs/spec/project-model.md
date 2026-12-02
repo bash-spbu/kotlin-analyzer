@@ -115,7 +115,8 @@ reported in it (diagnostics.md).
    When neither `projectJson` nor `.kotlin-analyzer/project.json` is given
    and the root is a Gradle build, **the server runs the export itself**:
    the init script is bundled in the binary, runs in the background
-   (`./gradlew` when the build has a wrapper, else `gradle`) and writes the
+   (`./gradlew` when the build has a wrapper, else `gradle`, on a JDK that
+   Gradle version runs on: jdk.md) and writes the
    model to the cache (`$XDG_CACHE_HOME/kotlin-analyzer/projects/<root>-<hash>/project.json`),
    so nothing lands in the project besides Gradle's own `build/` output.
    The export runs with `--no-configuration-cache` and isolated projects off

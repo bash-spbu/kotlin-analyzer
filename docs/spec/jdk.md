@@ -23,6 +23,26 @@ directory whose `bin/java` — or, as a macOS bundle, `Contents/Home/bin/java` �
 exists; its version is its `release` file's `JAVA_VERSION`. IntelliJ IDEA
 downloads JDKs to the same directory, so its JDKs are found too.
 
+### Gradle's JDK
+
+Gradle runs on some Java releases only: Gradle 9 on 17 and newer, older
+ones on 8 and newer, each up to the newest its compatibility matrix lists
+(7.6 → 19, 8.5 → 21, 8.10 → 23, 8.14 → 24, 9.1 → 25; a newer Gradle than
+the matrix knows, up to 25). The version is the wrapper's
+(`gradle/wrapper/gradle-wrapper.properties`' `distributionUrl`,
+`gradle-<version>-bin.zip`). When the JDK the table picks is outside that
+range — its release read from its `release` file; `java` on `PATH` followed
+through its links to its JDK, macOS's stub as the newest JDK installed for
+it — Gradle runs with `JAVA_HOME` set to the newest installed JDK inside it
+(`~/.jdks`, and on macOS `/Library/Java/JavaVirtualMachines` and
+`~/Library/Java/JavaVirtualMachines`). Without a wrapper version, when the
+release can't be told, or when no installed JDK fits, the table's JDK runs
+it and Gradle says what it needs. `org.gradle.java.home` and Gradle's daemon
+JVM criteria still pick the daemon's JDK; this one starts the wrapper.
+
+A wrapper script without its executable bit (a ZIP download, a checkout
+that lost the mode) is run with `sh`.
+
 ## When there is none
 
 No JDK is when none of the places above runs programs. The server then asks,

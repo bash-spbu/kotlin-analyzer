@@ -6,7 +6,6 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 use walkdir::WalkDir;
@@ -226,17 +225,10 @@ fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
     std::fs::create_dir_all(directory).map_err(cache_failure)?;
     let script = directory.join("kotlin-analyzer.init.gradle");
     std::fs::write(&script, INIT_SCRIPT).map_err(cache_failure)?;
-    let program = project_model::gradle::program(root);
-    let mut command = Command::new(&program);
-    let runtime = project_model::jdk::JavaEnvironment::current().runtime();
-    if let Some(java_home) = runtime
-        .as_ref()
-        .and_then(|runtime| runtime.java_home_to_set())
-    {
-        command.env("JAVA_HOME", java_home);
-    }
+    let program = project_model::gradle::Launcher::of(root).program();
+    let mut command =
+        project_model::gradle::command(root, &project_model::jdk::JavaEnvironment::current());
     let result = command
-        .current_dir(root)
         .args(EXPORT_ARGUMENTS)
         .arg("--init-script")
         .arg(&script)

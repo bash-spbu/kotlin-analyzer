@@ -240,8 +240,8 @@ pub fn agent_argument(port: u16) -> String {
     format!("-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:{port}")
 }
 
-/// Gradle — the build's wrapper, else `gradle` — with `arguments` and an
-/// init script giving the JVMs it starts the agent.
+/// Gradle — the build's wrapper, else `gradle`, on a JDK it runs on — with
+/// `arguments` and an init script giving the JVMs it starts the agent.
 fn gradle(root: &Path, arguments: &[String], agent: &str) -> Result<Command, String> {
     let script = std::env::temp_dir().join(format!(
         "kotlin-analyzer-debug-{}-{}.gradle",
@@ -249,19 +249,11 @@ fn gradle(root: &Path, arguments: &[String], agent: &str) -> Result<Command, Str
         agent.rsplit(':').next().unwrap_or("0")
     ));
     std::fs::write(&script, init_script(agent)).map_err(|error| error.to_string())?;
-    let mut command = Command::new(project_model::gradle::program(root));
-    let runtime = JavaEnvironment::current().runtime();
-    if let Some(java_home) = runtime
-        .as_ref()
-        .and_then(|runtime| runtime.java_home_to_set())
-    {
-        command.env("JAVA_HOME", java_home);
-    }
+    let mut command = project_model::gradle::command(root, &JavaEnvironment::current());
     command
         .args(arguments)
         .args(["--console=plain", "-I"])
-        .arg(&script)
-        .current_dir(root);
+        .arg(&script);
     Ok(command)
 }
 

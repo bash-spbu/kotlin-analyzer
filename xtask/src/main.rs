@@ -90,6 +90,7 @@ const PORTABILITY: &[(&str, &str, &[&str])] = &[
             "crates/kotlin-analyzer/src/agent/socket.rs",
             "crates/kotlin-analyzer/src/log/key.rs",
             "crates/kotlin-analyzer/src/server/jdk_download.rs",
+            "crates/project-model/src/gradle.rs",
         ],
     ),
     (
