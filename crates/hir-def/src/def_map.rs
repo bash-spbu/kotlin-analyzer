@@ -194,6 +194,13 @@ pub struct LibraryPackages {
     prefixes: FxHashSet<Path>,
 }
 
+impl LibraryPackages {
+    /// Every package of every library.
+    pub(crate) fn all(&self) -> impl Iterator<Item = LibraryPackage> + '_ {
+        self.by_package.values().flatten().copied()
+    }
+}
+
 #[salsa::tracked(returns(clone))]
 pub fn library_packages(db: &dyn SourceDatabase) -> Arc<LibraryPackages> {
     let classpaths = db.classpaths();

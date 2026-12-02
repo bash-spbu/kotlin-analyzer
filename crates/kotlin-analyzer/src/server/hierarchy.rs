@@ -130,9 +130,7 @@ fn item_json(
     };
     let uri_of = |file: FileId| {
         snapshot
-            .paths
-            .get(file.index())
-            .and_then(|path| convert::uri_of(path))
+            .uri_of_file(file)
             .map(|uri| uri.as_str().to_owned())
     };
     let data = match &item.key {

@@ -22,13 +22,14 @@ pub use hir_def::item_tree::{
 };
 pub use hir_def::item_tree::{Deprecation, DeprecationLevel};
 pub use hir_def::library::{
-    LibrarySourceLocation, SourceOrigin, index_library, library_declaration_source, release_letter,
+    LibrarySourceLocation, SourceOrigin, index_library, library_archives,
+    library_declaration_archive, library_declaration_source, library_entry_text, release_letter,
 };
 pub use hir_def::library_tree_store::archive_directory as library_tree_directory;
 pub use hir_def::resolver::{
     DEFAULT_IMPORT_PACKAGES, PLATFORM_DEFAULT_IMPORT_PACKAGES, Resolution, default_imports_visible,
     is_classifier, resolve_import_path, resolve_qualified, resolve_type_path,
-    resolve_type_path_in_declaration, sees_android_sdk,
+    resolve_type_path_in_declaration, sees_android_sdk, top_level_levels,
 };
 pub use hir_def::{
     ItemContainer, ItemLocation, file_item_source_map, file_item_tree, item_source_map, item_tree,

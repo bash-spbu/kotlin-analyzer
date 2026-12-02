@@ -25,9 +25,22 @@ impl PathStyle {
     };
 }
 
-/// The path of a `file:` URI.
+/// The scheme of the library source documents a client reads with
+/// `workspace/textDocumentContent` (LSP 3.18) rather than from the disk:
+/// a `file:` URI's path under this scheme.
+pub const LIBRARY_SCHEME: &str = "kotlin-analyzer-library";
+
+/// The path of a `file:` URI, or of a library document's.
 pub fn path_of(uri: &Uri) -> Option<PathBuf> {
     path_text_of(uri.as_str(), PathStyle::HOST).map(PathBuf::from)
+}
+
+/// The library document URI of an absolute path: its `file:` URI under
+/// [`LIBRARY_SCHEME`].
+pub fn library_uri_of(path: &Path) -> Option<Uri> {
+    let file_uri = uri_text_of(&path.to_string_lossy(), PathStyle::HOST);
+    let after_scheme = file_uri.strip_prefix("file:")?;
+    Uri::from_str(&format!("{LIBRARY_SCHEME}:{after_scheme}")).ok()
 }
 
 /// The `file:` URI of an absolute path.
@@ -54,10 +67,14 @@ fn without_verbatim_prefix(path: &str) -> String {
     path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
 }
 
-/// The path a `file:` URI names, as `style` writes it: its host, when it
-/// has one (not `localhost`), is a Windows share's server.
+/// The path a `file:` URI (or a library document's) names, as `style`
+/// writes it: its host, when it has one (not `localhost`), is a Windows
+/// share's server.
 fn path_text_of(uri: &str, style: PathStyle) -> Option<String> {
-    let rest = uri.strip_prefix("file://")?;
+    let after_scheme = uri
+        .strip_prefix("file:")
+        .or_else(|| uri.strip_prefix(LIBRARY_SCHEME)?.strip_prefix(':'))?;
+    let rest = after_scheme.strip_prefix("//")?;
     let (host, path) = match rest.find('/') {
         Some(slash) => (&rest[..slash], &rest[slash..]),
         None => (rest, "/"),
@@ -298,5 +315,24 @@ mod tests {
         let uri = uri_of(path).unwrap();
         assert!(uri.as_str().starts_with("file:///Users/me/"));
         assert_eq!(path_of(&uri).unwrap(), path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_document_names_the_path_its_file_uri_does() {
+        let path = Path::new("/Users/me/.cache/kotlin-analyzer/library-sources/Мой jar/A.kt");
+        let uri = library_uri_of(path).unwrap();
+        let file_uri = uri_of(path).unwrap();
+        assert_eq!(
+            uri.as_str(),
+            file_uri
+                .as_str()
+                .replacen("file:", "kotlin-analyzer-library:", 1)
+        );
+        assert_eq!(path_of(&uri).unwrap(), path);
+        assert_eq!(
+            path_text_of("kotlin-analyzer-libraryx:///A.kt", PathStyle::Unix),
+            None
+        );
     }
 }

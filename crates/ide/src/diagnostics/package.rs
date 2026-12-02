@@ -6,7 +6,7 @@ use syntax::{Parse, TextRange, named_children};
 
 use super::{Check, Diagnostic, Fix, TextEdit};
 
-pub(super) fn missing_package(
+pub(crate) fn missing_package(
     db: &RootDatabase,
     file: SourceFile,
     parse: &Parse,

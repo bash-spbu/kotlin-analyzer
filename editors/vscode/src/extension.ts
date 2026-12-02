@@ -15,6 +15,7 @@ import {
 
 import { registerDebugger } from "./debugger";
 import { debugTwin } from "./debugging";
+import { servedDocuments } from "./documents";
 import { registerGradleTasks } from "./gradle";
 import { registerProfiling } from "./profiler";
 import { profileTwin } from "./profiling";
@@ -79,10 +80,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     command: binary.path,
     options: { env: { ...process.env, ...extraEnvironment } },
   };
-  const selector: DocumentSelector = [{ scheme: "file", language: "kotlin" }];
-  if (configuration.get<boolean>("java.enable") ?? true) {
-    selector.push({ scheme: "file", language: "java" });
-  }
+  const selector: DocumentSelector = servedDocuments(configuration.get<boolean>("java.enable") ?? true);
   const formatterPath = await findFormatter(context, output);
   const clientOptions: LanguageClientOptions = {
     documentSelector: selector,

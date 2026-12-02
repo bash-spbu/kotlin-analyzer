@@ -679,6 +679,106 @@ pub fn library_declaration_source(
     decompiled_declaration_source(db, location, package, &source.archive, missing)
 }
 
+/// The archive a library declaration is read from when shown: its
+/// sources archive, else its compiled one.
+pub fn library_declaration_archive(
+    db: &dyn SourceDatabase,
+    location: crate::ItemLocation,
+) -> Option<std::path::PathBuf> {
+    let crate::ItemContainer::Library(package) = location.container else {
+        return None;
+    };
+    let source = package.library(db).source(db);
+    Some(
+        source
+            .sources
+            .clone()
+            .unwrap_or_else(|| source.archive.clone()),
+    )
+}
+
+/// Every library's archives: each compiled one, and its sources.
+pub fn library_archives(db: &dyn SourceDatabase) -> Vec<std::path::PathBuf> {
+    let mut archives: Vec<std::path::PathBuf> = Vec::new();
+    let packages = crate::def_map::library_packages(db);
+    for package in packages.all() {
+        let source = package.library(db).source(db);
+        let read_from = std::iter::once(&source.archive).chain(source.sources.as_ref());
+        for archive in read_from {
+            if !archives.contains(archive) {
+                archives.push(archive.clone());
+            }
+        }
+    }
+    archives
+}
+
+/// The text of the file `entry` of `archive` that a library declaration
+/// is shown from ([`library_declaration_source`] names them so): a
+/// sources archive's file, or a compiled archive's declarations rendered
+/// (`decompiled/…`). `None` when neither has it.
+pub fn library_entry_text(
+    db: &dyn SourceDatabase,
+    archive: &std::path::Path,
+    entry: &str,
+) -> Option<Arc<str>> {
+    archive_entry_text(archive, entry).or_else(|| rendered_entry_text(db, archive, entry))
+}
+
+/// A file of an archive, as text.
+fn archive_entry_text(archive: &std::path::Path, entry: &str) -> Option<Arc<str>> {
+    let mut opened = classfile::Archive::open(archive).ok()?;
+    let index = opened.index_of(entry)?;
+    let bytes = opened.read(index)?;
+    Some(Arc::from(String::from_utf8_lossy(&bytes).as_ref()))
+}
+
+/// The declarations of the compiled archive `compiled` rendered as the
+/// file `entry` (`decompiled/<package directory><file>`) has them: those
+/// of a top-level declaration of that package compiled from that file.
+fn rendered_entry_text(
+    db: &dyn SourceDatabase,
+    compiled: &std::path::Path,
+    entry: &str,
+) -> Option<Arc<str>> {
+    let rendered = entry.strip_prefix("decompiled/")?;
+    let (directory, file_name) = match rendered.rfind('/') {
+        Some(slash) => rendered.split_at(slash + 1),
+        None => ("", rendered),
+    };
+    let stem = file_name
+        .rsplit_once('.')
+        .map_or(file_name, |(stem, _)| stem);
+    let packages = crate::def_map::library_packages(db);
+    for package in packages.all() {
+        let in_archive = package.library(db).source(db).archive == compiled;
+        if !in_archive || package_directory(db, package) != directory {
+            continue;
+        }
+        let tree = library_package_tree(db, package);
+        let from_file = |item: ItemId| {
+            let recorded = tree
+                .source_files
+                .iter()
+                .find(|(index, _)| *index == item)
+                .map(|(_, file)| file.as_ref());
+            recorded == Some(file_name) || tree.item(item).name.as_str() == stem
+        };
+        let Some(item) = tree.top_level.iter().copied().find(|item| from_file(*item)) else {
+            continue;
+        };
+        let location = crate::ItemLocation {
+            container: crate::ItemContainer::Library(package),
+            item,
+        };
+        let source = library_declaration_source(db, location)?;
+        if source.entry == entry && source.archive == compiled {
+            return Some(source.text);
+        }
+    }
+    None
+}
+
 fn file_name_of(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())

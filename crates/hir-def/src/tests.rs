@@ -679,6 +679,49 @@ val entry: Map.Entry<String, Int>? = null
 }
 
 #[test]
+fn a_library_file_shown_is_read_again_from_its_archive_by_its_entry() {
+    let Some((jar, sources)) = cached_jar_with_sources("org.jetbrains.kotlin", "kotlin-stdlib")
+    else {
+        eprintln!("skipped: no kotlin-stdlib with its sources JAR in the Gradle cache");
+        return;
+    };
+    // With its sources, and without them (its declarations rendered).
+    for sources in [Some(sources), None] {
+        let mut parsed = Fixture::parse("//- /app/x/Use.kt\npackage x\n");
+        let source = base_db::LibrarySource {
+            archive: jar.clone(),
+            kind: base_db::ArchiveKind::Jar,
+            sources: sources.clone(),
+        };
+        let indexed = crate::library::index_library(&source).expect("kotlin-stdlib indexes");
+        parsed
+            .database
+            .set_libraries(vec![(source, indexed)], vec![vec![0]], None);
+        let db = &parsed.database;
+        let file = db.all_files()[0];
+        let archives = crate::library::library_archives(db);
+        let expected: Vec<std::path::PathBuf> = std::iter::once(jar.clone())
+            .chain(sources.clone())
+            .collect();
+        assert_eq!(archives, expected);
+        let array_deque = crate::def_map::visible_top_level(
+            db,
+            file,
+            &Path::parse("kotlin.collections"),
+            intern::Name::new("ArrayDeque"),
+        )[0];
+        let shown = crate::library::library_declaration_source(db, array_deque)
+            .expect("ArrayDeque is shown");
+        let rendered = shown.entry.starts_with("decompiled/");
+        assert_eq!(rendered, sources.is_none(), "{}", shown.entry);
+        let read_again = crate::library::library_entry_text(db, &shown.archive, &shown.entry);
+        assert_eq!(read_again, Some(shown.text.clone()), "{}", shown.entry);
+        let elsewhere = crate::library::library_entry_text(db, &shown.archive, "kotlin/Nowhere.kt");
+        assert_eq!(elsewhere, None);
+    }
+}
+
+#[test]
 fn library_sources_are_found_in_archives_laid_out_by_source_set() {
     let Some((jar, sources)) = cached_jar_with_sources("org.jetbrains.kotlin", "kotlin-stdlib")
     else {

@@ -6,9 +6,11 @@ use std::sync::Arc;
 use ide::{Analysis, Cancellable, NavigationFile, NavigationTarget, SymbolKind};
 use lsp_server::{ErrorCode, Request, Response};
 use lsp_types::request::{
-    CodeActionRequest, DocumentDiagnosticRequest, DocumentSymbolRequest, GotoDeclaration,
-    GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest, InlayHintRequest,
-    InlayHintResolveRequest, Request as _, SelectionRangeRequest, WorkspaceSymbolRequest,
+    CodeActionRequest, CodeActionResolveRequest, DocumentDiagnosticRequest, DocumentLinkRequest,
+    DocumentLinkResolve, DocumentSymbolRequest, GotoDeclaration, GotoDefinition,
+    GotoImplementation, GotoTypeDefinition, HoverRequest, InlayHintRequest,
+    InlayHintResolveRequest, InlineValueRequest, Request as _, SelectionRangeRequest,
+    WorkspaceSymbolRequest, WorkspaceSymbolResolve,
 };
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, GotoDefinitionResponse, Location,
@@ -30,6 +32,10 @@ pub(super) struct Snapshot {
     pub(super) diagnostics_config: Arc<ide::DiagnosticsConfig>,
     pub(super) formatting: Arc<super::formatting::FormattingConfig>,
     pub(super) code_lens_config: super::code_lens::CodeLensConfig,
+    pub(super) code_actions: super::code_actions::CodeActionSupport,
+    /// The client asks for a workspace symbol's range when it's chosen.
+    pub(super) resolves_symbol_ranges: bool,
+    pub(super) library_documents: library_sources::LibraryDocuments,
     /// No JDK runs programs: code actions offer to download one.
     pub(super) jdk_missing: bool,
     /// What a position's column counts, as agreed with the client.
@@ -44,6 +50,13 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    /// The URI the client knows `file` by: a library file's, as library
+    /// documents reach it.
+    pub(super) fn uri_of_file(&self, file: FileId) -> Option<lsp_types::Uri> {
+        let path = self.paths.get(file.index())?;
+        self.library_documents.uri_of(path)
+    }
+
     /// The same snapshot for another thread.
     pub(super) fn with_analysis_clone(&self) -> Snapshot {
         Snapshot {
@@ -54,6 +67,9 @@ impl Snapshot {
             diagnostics_config: self.diagnostics_config.clone(),
             formatting: self.formatting.clone(),
             code_lens_config: self.code_lens_config,
+            code_actions: self.code_actions,
+            resolves_symbol_ranges: self.resolves_symbol_ranges,
+            library_documents: self.library_documents,
             jdk_missing: self.jdk_missing,
             sent_tokens: self.sent_tokens.clone(),
             encoding: self.encoding,
@@ -61,6 +77,68 @@ impl Snapshot {
             report_basis: self.report_basis.clone(),
         }
     }
+}
+
+/// `workspace/textDocumentContent` (LSP 3.18), which `lsp_types` doesn't
+/// have: the text of a document of a scheme the server named.
+pub(super) const TEXT_DOCUMENT_CONTENT: &str = "workspace/textDocumentContent";
+
+enum TextDocumentContentRequest {}
+
+impl lsp_types::request::Request for TextDocumentContentRequest {
+    type Params = TextDocumentContentParams;
+    type Result = TextDocumentContentResult;
+    const METHOD: &'static str = TEXT_DOCUMENT_CONTENT;
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct TextDocumentContentParams {
+    uri: lsp_types::Uri,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct TextDocumentContentResult {
+    text: String,
+}
+
+/// The text of a library document the server named — its file, written
+/// again from its archive when it's gone from the cache; an error for any
+/// other URI.
+fn document_content(
+    snapshot: &Snapshot,
+    params: TextDocumentContentParams,
+) -> Result<Cancellable<serde_json::Value>, String> {
+    let not_one = || "no library document of this URI".to_owned();
+    let path = convert::path_of(&params.uri)
+        .filter(|path| library_sources::is_library_file(path))
+        .ok_or_else(not_one)?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => match rewritten_library_file(snapshot, &path) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Err(not_one()),
+            Err(cancelled) => return Ok(Err(cancelled)),
+        },
+    };
+    let result = TextDocumentContentResult { text };
+    Ok(Ok(serde_json::to_value(result).unwrap_or_default()))
+}
+
+/// The library file at `path`, gone from the cache, read from its archive
+/// and written again.
+fn rewritten_library_file(
+    snapshot: &Snapshot,
+    path: &std::path::Path,
+) -> Cancellable<Option<String>> {
+    let archives = snapshot.analysis.library_archives()?;
+    let Some((archive, entry)) = library_sources::archive_entry_of(path, &archives) else {
+        return Ok(None);
+    };
+    let Some(text) = snapshot.analysis.library_entry_text(&archive, &entry)? else {
+        return Ok(None);
+    };
+    library_sources::materialize(&archive, &entry, &text);
+    Ok(Some(text.to_string()))
 }
 
 /// How many results `workspace/symbol` returns at most.
@@ -92,19 +170,32 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
             HoverRequest::METHOD => {
                 params::<HoverRequest>(request).map(|params| hover(&snapshot, params))
             }
-            CodeActionRequest::METHOD => {
-                params::<CodeActionRequest>(request).map(|params| code_actions(&snapshot, params))
+            CodeActionRequest::METHOD => params::<CodeActionRequest>(request)
+                .map(|params| super::code_actions::code_actions(&snapshot, params)),
+            CodeActionResolveRequest::METHOD => params::<CodeActionResolveRequest>(request)
+                .map(|action| super::code_actions::resolve(&snapshot, action)),
+            InlineValueRequest::METHOD => {
+                params::<InlineValueRequest>(request).map(|params| inline_values(&snapshot, params))
             }
             InlayHintRequest::METHOD => {
                 params::<InlayHintRequest>(request).map(|params| inlay_hints(&snapshot, params))
             }
             InlayHintResolveRequest::METHOD => params::<InlayHintResolveRequest>(request)
                 .map(|hint| resolve_inlay_hint(&snapshot, hint)),
+            DocumentLinkRequest::METHOD => {
+                params::<DocumentLinkRequest>(request).map(|_| document_links(&snapshot))
+            }
+            DocumentLinkResolve::METHOD => params::<DocumentLinkResolve>(request)
+                .map(|link| resolve_document_link(&snapshot, link)),
             DocumentSymbolRequest::METHOD => {
                 params::<DocumentSymbolRequest>(request).map(|_| document_symbols(&snapshot))
             }
             WorkspaceSymbolRequest::METHOD => params::<WorkspaceSymbolRequest>(request)
                 .map(|params| workspace_symbols(&snapshot, &params.query)),
+            WorkspaceSymbolResolve::METHOD => params::<WorkspaceSymbolResolve>(request)
+                .map(|symbol| resolve_workspace_symbol(&snapshot, symbol)),
+            TEXT_DOCUMENT_CONTENT => params::<TextDocumentContentRequest>(request)
+                .and_then(|params| document_content(&snapshot, params)),
             SelectionRangeRequest::METHOD => params::<SelectionRangeRequest>(request)
                 .map(|params| selection_ranges(&snapshot, &params.positions)),
             method if editing::handles(method) => editing::handle(&snapshot, request),
@@ -299,10 +390,7 @@ fn inlay_hints(
         convert::offset(&text, params.range.end, snapshot.encoding),
     );
     let index = LineIndex::with_unit(&text, snapshot.encoding);
-    let uri = snapshot
-        .paths
-        .get(file.index())
-        .and_then(|path| convert::uri_of(path));
+    let uri = snapshot.uri_of_file(file);
     let mut hints: Vec<lsp_types::InlayHint> = Vec::new();
     for hint in snapshot.analysis.inlay_hints(file, Some(range))? {
         let mut parts = Vec::with_capacity(hint.label.len());
@@ -342,6 +430,37 @@ fn inlay_hints(
         });
     }
     Ok(serde_json::to_value(hints).unwrap_or_default())
+}
+
+/// `textDocument/inlineValue`: the names whose values the debugger shows
+/// beside them, looked up in its stopped frame by their names.
+fn inline_values(
+    snapshot: &Snapshot,
+    params: lsp_types::InlineValueParams,
+) -> Cancellable<serde_json::Value> {
+    let Some(file) = snapshot.request_file.filter(|_| snapshot.loaded) else {
+        return Ok(serde_json::Value::Null);
+    };
+    let Some(text) = snapshot.analysis.file_text(file)? else {
+        return Ok(serde_json::Value::Null);
+    };
+    let offset = |position| convert::offset(&text, position, snapshot.encoding);
+    let visible = syntax::TextRange::new(offset(params.range.start), offset(params.range.end));
+    let stopped_at = offset(params.context.stopped_location.start);
+    let index = LineIndex::with_unit(&text, snapshot.encoding);
+    let values: Vec<lsp_types::InlineValue> = snapshot
+        .analysis
+        .inline_values(file, visible, stopped_at)?
+        .into_iter()
+        .map(|value| {
+            lsp_types::InlineValue::VariableLookup(lsp_types::InlineValueVariableLookup {
+                range: convert::range(&index, &text, value.range),
+                variable_name: Some(value.name),
+                case_sensitive_lookup: true,
+            })
+        })
+        .collect();
+    Ok(serde_json::to_value(values).unwrap_or_default())
 }
 
 /// `workspace/willRenameFiles`: the edits that keep the code right once
@@ -404,6 +523,84 @@ fn resolve_inlay_hint(
     Ok(serde_json::to_value(hint).unwrap_or_default())
 }
 
+/// The links in the request's file: web addresses, and the names its KDoc
+/// links to — a workspace declaration's place at once, a library's (its
+/// sources read) on `documentLink/resolve`.
+fn document_links(snapshot: &Snapshot) -> Cancellable<serde_json::Value> {
+    let Some(file) = snapshot.request_file.filter(|_| snapshot.loaded) else {
+        return Ok(serde_json::Value::Null);
+    };
+    let Some(text) = snapshot.analysis.file_text(file)? else {
+        return Ok(serde_json::Value::Null);
+    };
+    let index = LineIndex::with_unit(&text, snapshot.encoding);
+    let uri = snapshot.uri_of_file(file);
+    let mut links = Vec::new();
+    for link in snapshot.analysis.document_links(file)? {
+        let (target, data) = match &link.target {
+            ide::LinkTarget::Url(url) => (url.parse::<lsp_types::Uri>().ok(), None),
+            ide::LinkTarget::Declaration(target) => (place_of(snapshot, target)?, None),
+            ide::LinkTarget::LibraryDeclaration => {
+                let data = uri.as_ref().map(|uri| {
+                    serde_json::json!({
+                        "textDocument": { "uri": uri },
+                        "offset": link.range.start,
+                    })
+                });
+                (None, data)
+            }
+        };
+        let linked = target.is_some() || data.is_some();
+        if !linked {
+            continue;
+        }
+        links.push(lsp_types::DocumentLink {
+            range: convert::range(&index, &text, link.range),
+            target,
+            tooltip: None,
+            data,
+        });
+    }
+    Ok(serde_json::to_value(links).unwrap_or_default())
+}
+
+/// `documentLink/resolve`: a library declaration's place.
+fn resolve_document_link(
+    snapshot: &Snapshot,
+    mut link: lsp_types::DocumentLink,
+) -> Cancellable<serde_json::Value> {
+    let offset = link
+        .data
+        .as_ref()
+        .and_then(|data| data.get("offset"))
+        .and_then(serde_json::Value::as_u64);
+    let file = snapshot.request_file.filter(|_| snapshot.loaded);
+    if let (Some(file), Some(offset), None) = (file, offset, &link.target)
+        && let Some(target) = snapshot
+            .analysis
+            .resolve_document_link(file, offset as usize)?
+    {
+        link.target = place_of(snapshot, &target)?;
+    }
+    Ok(serde_json::to_value(link).unwrap_or_default())
+}
+
+/// A declaration's file with its name's line and column, as editors open
+/// a link to a place in a file: `file:///…/Money.kt#L3,7` (from 1).
+fn place_of(snapshot: &Snapshot, target: &NavigationTarget) -> Cancellable<Option<lsp_types::Uri>> {
+    let Some(ranges) = target_ranges(snapshot, target)? else {
+        return Ok(None);
+    };
+    let start = ranges.focus.start;
+    let place = format!(
+        "{}#L{},{}",
+        ranges.uri.as_str(),
+        start.line + 1,
+        start.character + 1
+    );
+    Ok(place.parse().ok())
+}
+
 fn location_of(snapshot: &Snapshot, target: &NavigationTarget) -> Cancellable<Option<Location>> {
     Ok(target_ranges(snapshot, target)?.map(|ranges| Location {
         uri: ranges.uri,
@@ -446,7 +643,7 @@ pub(super) fn target_ranges(
             (path, text.clone())
         }
     };
-    let Some(uri) = convert::uri_of(&path) else {
+    let Some(uri) = snapshot.library_documents.uri_of(&path) else {
         return Ok(None);
     };
     let index = LineIndex::with_unit(&text, snapshot.encoding);
@@ -498,28 +695,82 @@ fn document_symbols(snapshot: &Snapshot) -> Cancellable<serde_json::Value> {
     Ok(serde_json::to_value(DocumentSymbolResponse::Nested(symbols)).unwrap_or_default())
 }
 
+/// The declarations matching `query`; to a client that resolves a
+/// symbol's range, the library classes without reading them — their
+/// archive's URI, and what finds them again on `workspaceSymbol/resolve`.
 fn workspace_symbols(snapshot: &Snapshot, query: &str) -> Cancellable<serde_json::Value> {
     if !snapshot.loaded {
         return Ok(serde_json::Value::Null);
     }
-    let targets = snapshot
+    let reading = if snapshot.resolves_symbol_ranges {
+        ide::LibraryReading::WhenChosen
+    } else {
+        ide::LibraryReading::Now
+    };
+    let found = snapshot
         .analysis
-        .workspace_symbols(query, WORKSPACE_SYMBOL_LIMIT)?;
+        .workspace_symbols(query, WORKSPACE_SYMBOL_LIMIT, reading)?;
     let mut symbols = Vec::new();
-    for target in &targets {
-        let Some(location) = location_of(snapshot, target)? else {
-            continue;
+    for symbol in &found {
+        let symbol = match symbol {
+            ide::FoundSymbol::Located(target) => {
+                let Some(location) = location_of(snapshot, target)? else {
+                    continue;
+                };
+                lsp_types::WorkspaceSymbol {
+                    name: target.name.clone(),
+                    kind: symbol_kind(target.kind),
+                    tags: None,
+                    container_name: target.container.clone(),
+                    location: lsp_types::OneOf::Left(location),
+                    data: None,
+                }
+            }
+            ide::FoundSymbol::Unread(unread) => {
+                let Some(uri) = convert::uri_of(&unread.archive) else {
+                    continue;
+                };
+                lsp_types::WorkspaceSymbol {
+                    name: unread.name.clone(),
+                    kind: symbol_kind(unread.kind),
+                    tags: None,
+                    container_name: Some(unread.package.clone()),
+                    location: lsp_types::OneOf::Right(lsp_types::WorkspaceLocation { uri }),
+                    data: Some(serde_json::json!({
+                        "package": unread.package,
+                        "name": unread.name,
+                    })),
+                }
+            }
         };
-        symbols.push(lsp_types::WorkspaceSymbol {
-            name: target.name.clone(),
-            kind: symbol_kind(target.kind),
-            tags: None,
-            container_name: target.container.clone(),
-            location: lsp_types::OneOf::Left(location),
-            data: None,
-        });
+        symbols.push(symbol);
     }
     Ok(serde_json::to_value(WorkspaceSymbolResponse::Nested(symbols)).unwrap_or_default())
+}
+
+/// `workspaceSymbol/resolve`: an unread library class, read — its source,
+/// or its class files rendered — with where it is.
+fn resolve_workspace_symbol(
+    snapshot: &Snapshot,
+    mut symbol: lsp_types::WorkspaceSymbol,
+) -> Cancellable<serde_json::Value> {
+    let field = |key: &str| {
+        symbol
+            .data
+            .as_ref()
+            .and_then(|data| data.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    if let (Some(package), Some(name), true) = (field("package"), field("name"), snapshot.loaded)
+        && let Some(target) = snapshot
+            .analysis
+            .resolve_workspace_symbol(&package, &name)?
+        && let Some(location) = location_of(snapshot, &target)?
+    {
+        symbol.location = lsp_types::OneOf::Left(location);
+    }
+    Ok(serde_json::to_value(symbol).unwrap_or_default())
 }
 
 /// A file's diagnostics, as LSP has them.
@@ -540,7 +791,7 @@ pub(super) fn diagnostics(
         .collect())
 }
 
-fn to_lsp(index: &LineIndex, text: &str, diagnostic: &ide::Diagnostic) -> Diagnostic {
+pub(super) fn to_lsp(index: &LineIndex, text: &str, diagnostic: &ide::Diagnostic) -> Diagnostic {
     let (severity, tags) = match diagnostic.severity {
         ide::Severity::Error => (DiagnosticSeverity::ERROR, None),
         ide::Severity::Warning | ide::Severity::Lint => (DiagnosticSeverity::WARNING, None),
@@ -560,103 +811,6 @@ fn to_lsp(index: &LineIndex, text: &str, diagnostic: &ide::Diagnostic) -> Diagno
         tags,
         ..Diagnostic::default()
     }
-}
-
-/// The fixes of the diagnostics overlapping the requested range; while
-/// there's no JDK, downloading one; and invalidating the caches.
-fn code_actions(
-    snapshot: &Snapshot,
-    params: lsp_types::CodeActionParams,
-) -> Cancellable<serde_json::Value> {
-    let mut actions = diagnostic_fixes(snapshot, params)?;
-    if snapshot.jdk_missing {
-        actions.push(lsp_types::CodeActionOrCommand::CodeAction(
-            lsp_types::CodeAction {
-                title: "Download a JDK…".to_owned(),
-                command: Some(lsp_types::Command {
-                    title: "Download a JDK…".to_owned(),
-                    command: super::DOWNLOAD_JDK_COMMAND.to_owned(),
-                    arguments: None,
-                }),
-                ..lsp_types::CodeAction::default()
-            },
-        ));
-    }
-    // A source action, offered anywhere: the way Zed runs a command.
-    actions.push(lsp_types::CodeActionOrCommand::CodeAction(
-        lsp_types::CodeAction {
-            title: "Invalidate caches and restart kotlin-analyzer".to_owned(),
-            kind: Some(lsp_types::CodeActionKind::SOURCE),
-            command: Some(lsp_types::Command {
-                title: "Invalidate caches and restart kotlin-analyzer".to_owned(),
-                command: super::INVALIDATE_COMMAND.to_owned(),
-                arguments: None,
-            }),
-            ..lsp_types::CodeAction::default()
-        },
-    ));
-    Ok(serde_json::to_value(actions).unwrap_or_default())
-}
-
-/// The fixes of the diagnostics overlapping the requested range.
-fn diagnostic_fixes(
-    snapshot: &Snapshot,
-    params: lsp_types::CodeActionParams,
-) -> Cancellable<Vec<lsp_types::CodeActionOrCommand>> {
-    let Some(file) = snapshot.request_file.filter(|_| snapshot.loaded) else {
-        return Ok(Vec::new());
-    };
-    let Some(text) = snapshot.analysis.file_text(file)? else {
-        return Ok(Vec::new());
-    };
-    let index = LineIndex::with_unit(&text, snapshot.encoding);
-    let start = convert::offset(&text, params.range.start, snapshot.encoding) as u32;
-    let end = convert::offset(&text, params.range.end, snapshot.encoding) as u32;
-    let mut actions = Vec::new();
-    for diagnostic in snapshot
-        .analysis
-        .diagnostics(file, &snapshot.diagnostics_config)?
-    {
-        let overlaps = diagnostic.range.start <= end && start <= diagnostic.range.end;
-        if !overlaps {
-            continue;
-        }
-        let lsp_diagnostic = to_lsp(&index, &text, &diagnostic);
-        for fix in diagnostic.fixes {
-            let edits = fix
-                .edits
-                .iter()
-                .map(|edit| {
-                    lsp_types::OneOf::Left(lsp_types::TextEdit {
-                        range: convert::range(&index, &text, edit.range),
-                        new_text: edit.new_text.clone(),
-                    })
-                })
-                .collect();
-            let document_edit = lsp_types::TextDocumentEdit {
-                text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
-                    uri: params.text_document.uri.clone(),
-                    version: None,
-                },
-                edits,
-            };
-            actions.push(lsp_types::CodeActionOrCommand::CodeAction(
-                lsp_types::CodeAction {
-                    title: fix.label,
-                    kind: Some(lsp_types::CodeActionKind::QUICKFIX),
-                    diagnostics: Some(vec![lsp_diagnostic.clone()]),
-                    edit: Some(lsp_types::WorkspaceEdit {
-                        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![
-                            document_edit,
-                        ])),
-                        ..lsp_types::WorkspaceEdit::default()
-                    }),
-                    ..lsp_types::CodeAction::default()
-                },
-            ));
-        }
-    }
-    Ok(actions)
 }
 
 pub(super) fn symbol_kind(kind: SymbolKind) -> lsp_types::SymbolKind {

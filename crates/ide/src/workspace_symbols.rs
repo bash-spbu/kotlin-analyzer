@@ -5,7 +5,44 @@
 
 use hir::{ItemKind, ItemLocation, LibraryName, RootDatabase, SourceDatabase};
 
-use crate::NavigationTarget;
+use crate::{NavigationTarget, SymbolKind};
+
+/// A declaration a query found.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FoundSymbol {
+    /// Where it is.
+    Located(NavigationTarget),
+    /// A library class not read yet: where in its archive is found by
+    /// `resolve_workspace_symbol`.
+    Unread(UnreadSymbol),
+}
+
+impl FoundSymbol {
+    /// Where it is, when it was read.
+    pub fn located(self) -> Option<NavigationTarget> {
+        match self {
+            FoundSymbol::Located(target) => Some(target),
+            FoundSymbol::Unread(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UnreadSymbol {
+    pub name: String,
+    pub package: String,
+    pub kind: SymbolKind,
+    /// The archive it's read from: its sources, else its class files.
+    pub archive: std::path::PathBuf,
+}
+
+/// Whether library classes found are read (their sources, or class files
+/// rendered) before the answer, or when one is chosen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LibraryReading {
+    Now,
+    WhenChosen,
+}
 
 /// How well a name matches; lower is better.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -21,7 +58,8 @@ pub(crate) fn workspace_symbols(
     db: &RootDatabase,
     query: &str,
     limit: usize,
-) -> Vec<NavigationTarget> {
+    reading: LibraryReading,
+) -> Vec<FoundSymbol> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
@@ -42,16 +80,30 @@ pub(crate) fn workspace_symbols(
         }
     }
     matches.sort_by_key(|(quality, length, _)| (*quality, *length));
-    let mut found: Vec<NavigationTarget> = matches
+    let mut found: Vec<FoundSymbol> = matches
         .into_iter()
         .take(limit)
         .filter_map(|(_, _, location)| NavigationTarget::of(db, location))
+        .map(FoundSymbol::Located)
         .collect();
     let asks_libraries = query.chars().count() >= LIBRARY_QUERY_MINIMUM;
     if asks_libraries {
-        found.extend(library_classes(db, query));
+        found.extend(library_classes(db, query, reading));
     }
     found
+}
+
+/// Where the library class `package.name` a query found is.
+pub(crate) fn resolve_workspace_symbol(
+    db: &RootDatabase,
+    package: &str,
+    name: &str,
+) -> Option<NavigationTarget> {
+    let named = hir::library_names_matching(db, |candidate| candidate == name)
+        .into_iter()
+        .find(|candidate| candidate.package.to_string() == package)?;
+    let class = hir::library_classes_in(db, &named).into_iter().next()?;
+    NavigationTarget::of(db, class)
 }
 
 /// How long a query is before library classes are searched too: shorter
@@ -69,7 +121,7 @@ const LIBRARY_LIMIT: usize = 20;
 /// before a copy another shades: `com.fasterxml.jackson.databind` before
 /// `org.testcontainers.shaded.com.fasterxml.jackson.databind`). One class
 /// per qualified name, however many libraries hold it.
-fn library_classes(db: &RootDatabase, query: &str) -> Vec<NavigationTarget> {
+fn library_classes(db: &RootDatabase, query: &str, reading: LibraryReading) -> Vec<FoundSymbol> {
     let close = |name: &str| {
         match_quality(name, query).is_some_and(|quality| quality <= MatchQuality::CamelHumps)
     };
@@ -105,13 +157,28 @@ fn library_classes(db: &RootDatabase, query: &str) -> Vec<NavigationTarget> {
             break;
         }
         // A function's or property's name is no class: nothing to show.
-        if let Some(class) = hir::library_classes_in(db, &name).into_iter().next()
-            && let Some(target) = NavigationTarget::of(db, class)
-        {
-            found.push(target);
-        }
+        let Some(class) = hir::library_classes_in(db, &name).into_iter().next() else {
+            continue;
+        };
+        let symbol = match reading {
+            LibraryReading::Now => NavigationTarget::of(db, class).map(FoundSymbol::Located),
+            LibraryReading::WhenChosen => unread(db, class, &name).map(FoundSymbol::Unread),
+        };
+        found.extend(symbol);
     }
     found
+}
+
+/// A library class as found, without reading where it is.
+fn unread(db: &RootDatabase, class: ItemLocation, name: &LibraryName) -> Option<UnreadSymbol> {
+    let tree = hir::item_tree(db, class.container);
+    let item = tree.item(class.item);
+    Some(UnreadSymbol {
+        name: item.name.to_string(),
+        package: name.package.to_string(),
+        kind: SymbolKind::of(item.kind, item.parent.is_some()),
+        archive: hir::library_declaration_archive(db, class)?,
+    })
 }
 
 pub(crate) fn match_quality(name: &str, query: &str) -> Option<MatchQuality> {

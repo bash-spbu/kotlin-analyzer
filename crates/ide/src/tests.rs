@@ -216,9 +216,10 @@ fun rateOf() {}
 "#,
     );
     let names: Vec<String> = analysis(&fixture)
-        .workspace_symbols("Rate", 10)
+        .workspace_symbols("Rate", 10, crate::LibraryReading::Now)
         .unwrap()
         .into_iter()
+        .filter_map(crate::FoundSymbol::located)
         .map(|target| target.name)
         .collect();
     assert_eq!(
@@ -4626,9 +4627,10 @@ fn workspace_symbols_find_library_classes_once_and_only_closely() {
     let analysis = analysis(&fixture);
     let found = |query: &str| -> Vec<String> {
         analysis
-            .workspace_symbols(query, 100)
+            .workspace_symbols(query, 100, crate::LibraryReading::Now)
             .unwrap()
-            .iter()
+            .into_iter()
+            .filter_map(crate::FoundSymbol::located)
             .map(|target| {
                 let place = match target.file {
                     crate::NavigationFile::Workspace(_) => "workspace",
@@ -4661,6 +4663,40 @@ fn workspace_symbols_find_library_classes_once_and_only_closely() {
     assert_eq!(
         found("Pa"),
         ["b PairUp (workspace)", "b pairwise (workspace)"]
+    );
+    // Read when chosen: found without reading, then where it is.
+    let unread: Vec<crate::UnreadSymbol> = analysis
+        .workspace_symbols("ArrayDeq", 100, crate::LibraryReading::WhenChosen)
+        .unwrap()
+        .into_iter()
+        .filter_map(|symbol| match symbol {
+            crate::FoundSymbol::Unread(unread) => Some(unread),
+            crate::FoundSymbol::Located(_) => None,
+        })
+        .collect();
+    let [array_deque] = &unread[..] else {
+        panic!("one unread class: {unread:?}");
+    };
+    assert_eq!(
+        (array_deque.package.as_str(), array_deque.name.as_str()),
+        ("kotlin.collections", "ArrayDeque")
+    );
+    assert_eq!(array_deque.kind, crate::SymbolKind::Class);
+    assert_eq!(array_deque.archive, jar);
+    let resolved = analysis
+        .resolve_workspace_symbol("kotlin.collections", "ArrayDeque")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.name, "ArrayDeque");
+    assert!(matches!(
+        resolved.file,
+        crate::NavigationFile::Library { .. }
+    ));
+    assert_eq!(
+        analysis
+            .resolve_workspace_symbol("kotlin", "ArrayDeque")
+            .unwrap(),
+        None
     );
 }
 
@@ -4705,4 +4741,409 @@ fn a_files_interface_holds_no_part_of_the_analysis() {
     fn is_a_fingerprint<Interface: Copy + Eq + std::hash::Hash>() {}
     is_a_fingerprint::<crate::FileInterface>();
     assert!(std::mem::size_of::<crate::FileInterface>() <= 16);
+}
+
+#[test]
+fn a_closing_brace_closes_its_own_block_not_the_ones_around_it() {
+    let fixture = Fixture::parse(
+        r#"
+//- /app/b/Use.kt
+package b
+
+fun total(prices: List<Int>): Int {
+    if (prices.isEmpty()) {
+        return 0
+    }
+    return prices.sum()
+}
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let analysis = analysis(&fixture);
+    let if_closes = text.find("    }\n").unwrap() + 5;
+    let block = analysis.closed_block(file, if_closes).unwrap().unwrap();
+    assert_eq!(
+        &text[block.start as usize..block.end as usize],
+        "{\n        return 0\n    }"
+    );
+    let function_closes = text.rfind('}').unwrap() + 1;
+    let body = analysis
+        .closed_block(file, function_closes)
+        .unwrap()
+        .unwrap();
+    assert!(text[body.start as usize..].starts_with("{\n    if"));
+    assert_eq!(analysis.closed_block(file, if_closes - 1).unwrap(), None);
+}
+
+#[test]
+fn a_line_started_in_a_block_comment_lines_up_its_star() {
+    let fixture = Fixture::parse(
+        "//- /app/b/Use.kt\npackage b\n\n// done\n  \n    /**\n     * Totals.\n    \n     */\n    fun a() = 1\n\n    /**\n     * Sums.\n      more\n     */\n    fun b() = 2\n\n    /**\n  \n",
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let analysis = analysis(&fixture);
+    let inside = text.find("Totals.\n").unwrap() + "Totals.\n    ".len();
+    let continuation = analysis
+        .comment_continuation(file, inside)
+        .unwrap()
+        .unwrap();
+    assert_eq!(continuation.text, "     * ");
+    assert_eq!(
+        &text[continuation.replaced.start as usize..continuation.replaced.end as usize],
+        "    "
+    );
+    // Just after `/**`, nothing closing it yet.
+    let opened = text.rfind("/**\n").unwrap() + "/**\n  ".len();
+    let continuation = analysis
+        .comment_continuation(file, opened)
+        .unwrap()
+        .unwrap();
+    assert_eq!(continuation.text, "     * ");
+    // Outside a comment, and on a line that already has its star.
+    let after_line_comment = text.find("// done\n").unwrap() + "// done\n  ".len();
+    assert_eq!(
+        analysis
+            .comment_continuation(file, after_line_comment)
+            .unwrap(),
+        None
+    );
+    let starred = text.find("     */").unwrap() + 5;
+    assert_eq!(analysis.comment_continuation(file, starred).unwrap(), None);
+    // Text after the cursor, which is within the indentation: all of the
+    // indentation is the comment's, the text goes on after the star.
+    let before_text = text.find("Sums.\n").unwrap() + "Sums.\n  ".len();
+    let continuation = analysis
+        .comment_continuation(file, before_text)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &text[continuation.replaced.start as usize..continuation.replaced.end as usize],
+        "      "
+    );
+    assert_eq!(continuation.text, "     * ");
+}
+
+/// `file`'s text with `edits` (in order, none overlapping) applied.
+fn edited(text: &str, edits: &[crate::TextEdit]) -> String {
+    let mut edited = text.to_owned();
+    for edit in edits.iter().rev() {
+        edited.replace_range(
+            edit.range.start as usize..edit.range.end as usize,
+            &edit.new_text,
+        );
+    }
+    edited
+}
+
+#[test]
+fn organizing_imports_drops_the_unused_and_sorts_the_rest_once() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/a/Money.kt
+package a
+class Money(val amount: Long)
+fun format(money: Money): String = TODO()
+operator fun Money.plus(other: Money): Money = TODO()
+//- /app/b/Use.kt
+package b
+
+import a.plus
+import a.Money
+import kotlin.collections.List
+
+import a.format
+import a.Money
+
+fun use(money: Money) = format(money + money)
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let edits = analysis(&fixture).organize_imports(file).unwrap();
+    let organized = edited(&text, &edits);
+    expect![[r#"
+        package b
+
+        import a.Money
+        import a.format
+        import a.plus
+
+        fun use(money: Money) = format(money + money)
+    "#]]
+    .assert_eq(&organized);
+    // Organized already: nothing to do.
+    let fixture = Fixture::with_mini_stdlib(&format!(
+        "//- /app/a/Money.kt\npackage a\nclass Money(val amount: Long)\nfun format(money: Money): String = TODO()\noperator fun Money.plus(other: Money): Money = TODO()\n//- /app/b/Use.kt\n{organized}"
+    ));
+    let file = fixture.file("/app/b/Use.kt");
+    assert_eq!(
+        analysis(&fixture).organize_imports(file).unwrap(),
+        Vec::new()
+    );
+}
+
+#[test]
+fn imports_with_comments_between_keep_their_order_when_organized() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/a/Money.kt
+package a
+class Money(val amount: Long)
+//- /app/b/Use.kt
+package b
+
+import kotlin.collections.List
+// Money is ours.
+import a.Money
+
+fun use(money: Money) = money
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let edits = analysis(&fixture).organize_imports(file).unwrap();
+    expect![[r#"
+        package b
+
+        // Money is ours.
+        import a.Money
+
+        fun use(money: Money) = money
+    "#]]
+    .assert_eq(&edited(&text, &edits));
+}
+
+#[test]
+fn fixing_all_imports_what_only_one_declaration_answers_and_adds_the_package() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/a/Money.kt
+package a
+class Money(val amount: Long)
+//- /app/c/Price.kt
+package c
+class Price
+//- /app/d/Price.kt
+package d
+class Price
+//- /app/c/Tax.kt
+package c
+class Tax
+//- /app/b/Use.kt root=/app
+import kotlin.collections.List
+
+fun use(money: Money, tax: Tax): Price = TODO()
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let edits = analysis(&fixture).fix_all(file).unwrap();
+    // `Price` is in two packages: which one is meant isn't certain.
+    expect![[r#"
+        package b
+
+        import a.Money
+        import c.Tax
+
+        fun use(money: Money, tax: Tax): Price = TODO()
+    "#]]
+    .assert_eq(&edited(&text, &edits));
+}
+
+#[test]
+fn fixing_all_in_a_file_without_imports_adds_them_after_its_new_package_line() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/a/Money.kt
+package a
+class Money(val amount: Long)
+//- /app/b/Use.kt root=/app
+fun use(money: Money): Long = money.amount
+//- /app/b/Documented.kt root=/app
+/** Pays. */
+fun pay(money: Money) = money.amount
+"#,
+    );
+    let fixed = |path: &str| {
+        let file = fixture.file(path);
+        let text = fixture.vfs.contents(file).unwrap().clone();
+        edited(&text, &analysis(&fixture).fix_all(file).unwrap())
+    };
+    expect![[r#"
+        package b
+
+        import a.Money
+
+        fun use(money: Money): Long = money.amount
+    "#]]
+    .assert_eq(&fixed("/app/b/Use.kt"));
+    expect![[r#"
+        /** Pays. */
+        package b
+
+        import a.Money
+
+        fun pay(money: Money) = money.amount
+    "#]]
+    .assert_eq(&fixed("/app/b/Documented.kt"));
+}
+
+#[test]
+fn kdoc_links_go_to_members_classes_and_functions_as_kotlin_doc_resolves_them() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/a/Money.kt
+package a
+class Money(val amount: Long) {
+    fun doubled(): Money = TODO()
+}
+fun format(money: Money): String = TODO()
+//- /app/c/Money.kt
+package c
+class Money
+//- /app/b/Use.kt
+package b
+
+import a.Money
+import a.format
+
+class Wallet {
+    val total: Long = 0
+    val money: Long = 0
+
+    /**
+     * Adds [money] to [total] what [Money.doubled] gives — see [format], [a.format],
+     * [Wallet] and [List], not [Nowhere] nor `items[total]`; https://example.com/wallet.
+     * ```
+     * wallet.add([total])
+     * ```
+     * @see c.Money
+     */
+    fun add(money: Money) = Unit
+}
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let analysis = analysis(&fixture);
+    let links: Vec<String> = analysis
+        .document_links(file)
+        .unwrap()
+        .iter()
+        .map(|link| {
+            let written = &text[link.range.start as usize..link.range.end as usize];
+            let target = match &link.target {
+                crate::LinkTarget::Url(url) => url.clone(),
+                crate::LinkTarget::Declaration(target) => format!(
+                    "{}.{}",
+                    target.container.as_deref().unwrap_or("-"),
+                    target.name
+                ),
+                crate::LinkTarget::LibraryDeclaration => "(library)".to_owned(),
+            };
+            format!("{written} -> {target}")
+        })
+        .collect();
+    // A parameter before a member; nothing in code.
+    expect![[r#"
+        money -> add.money
+        total -> Wallet.total
+        Money.doubled -> Money.doubled
+        format -> a.format
+        a.format -> a.format
+        Wallet -> b.Wallet
+        List -> kotlin.collections.List
+        https://example.com/wallet -> https://example.com/wallet
+        c.Money -> c.Money"#]]
+    .assert_eq(&links.join("\n"));
+    let list = text.find("[List]").unwrap() + 1;
+    let resolved = analysis.resolve_document_link(file, list).unwrap();
+    assert_eq!(resolved.map(|target| target.name).as_deref(), Some("List"));
+}
+
+#[test]
+fn a_kdoc_link_to_a_library_declaration_is_found_when_resolved() {
+    let Some(jar) = newest_cached_stdlib() else {
+        eprintln!("skipped: no kotlin-stdlib in the Gradle cache");
+        return;
+    };
+    let mut fixture = Fixture::parse(
+        "\n//- /app/b/Use.kt\npackage b\n/** Like [listOf], or [kotlin.collections.Map]. */\nfun names() = 1\n",
+    );
+    let source = base_db::LibrarySource {
+        archive: jar.clone(),
+        kind: base_db::ArchiveKind::Jar,
+        sources: None,
+    };
+    let indexed = hir::index_library(&source).unwrap();
+    fixture
+        .database
+        .set_libraries(vec![(source, indexed)], vec![vec![0]], None);
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let analysis = analysis(&fixture);
+    let links = analysis.document_links(file).unwrap();
+    let library_links: Vec<&str> = links
+        .iter()
+        .filter(|link| link.target == crate::LinkTarget::LibraryDeclaration)
+        .map(|link| &text[link.range.start as usize..link.range.end as usize])
+        .collect();
+    assert_eq!(library_links, ["listOf", "kotlin.collections.Map"]);
+    let map = text.find("kotlin.collections.Map").unwrap();
+    let resolved = analysis.resolve_document_link(file, map).unwrap();
+    assert_eq!(resolved.map(|target| target.name).as_deref(), Some("Map"));
+}
+
+#[test]
+fn a_stopped_debugger_shows_the_frames_parameters_and_locals_up_to_its_line() {
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/b/Use.kt
+package b
+
+val limit = 10
+
+fun other(unrelated: Int) = unrelated
+
+fun total(prices: List<Int>, discount: Int): Int {
+    val sum = prices.size + limit
+    val doubled = prices.map { price -> price * 2 }
+    if (sum > limit) { val over = sum - limit }
+    for (each in prices) { val half = each / 2 }
+    val discounted = sum - discount
+    val later = discounted * 2
+    return later
+}
+"#,
+    );
+    let file = fixture.file("/app/b/Use.kt");
+    let text = fixture.vfs.contents(file).unwrap().clone();
+    let stopped_at = text.find("val discounted").unwrap();
+    let everything = syntax::TextRange::new(0, text.len());
+    let line = |offset: u32| text[..offset as usize].matches('\n').count() + 1;
+    let values: Vec<String> = analysis(&fixture)
+        .inline_values(file, everything, stopped_at)
+        .unwrap()
+        .iter()
+        .map(|value| format!("{} {}", line(value.range.start), value.name))
+        .collect();
+    // Not the property, not another function's parameter, nothing after
+    // the line stopped on; not what a lambda, a block or a loop declared
+    // and the run has left — the names around them, used inside, stay.
+    expect![[r#"
+        7 prices
+        7 discount
+        8 sum
+        8 prices
+        9 doubled
+        9 prices
+        10 sum
+        10 sum
+        11 prices
+        12 discounted
+        12 sum
+        12 discount"#]]
+    .assert_eq(&values.join("\n"));
 }

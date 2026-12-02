@@ -7,6 +7,7 @@
 //! the background and reports progress.
 
 mod agent;
+mod code_actions;
 mod code_lens;
 pub(crate) mod convert;
 mod editing;
@@ -103,6 +104,8 @@ pub(crate) fn run_on_with_java(
         initialize_params["capabilities"]["workspace"]["diagnostics"]["refreshSupport"]
             .as_bool()
             .unwrap_or(false);
+    let library_documents =
+        library_sources::LibraryDocuments::of(&initialize_params["capabilities"]);
     let params: InitializeParams =
         serde_json::from_value(initialize_params).map_err(|error| error.to_string())?;
     let folders = workspace_folders(&params);
@@ -153,8 +156,15 @@ pub(crate) fn run_on_with_java(
         }),
     };
     let mut result = serde_json::to_value(result).map_err(|error| error.to_string())?;
-    // LSP 3.17's type hierarchy, which `lsp_types`' capabilities don't have.
+    // LSP 3.17's type hierarchy and 3.18's formatting of several ranges at
+    // once, which `lsp_types`' capabilities don't have.
     result["capabilities"]["typeHierarchyProvider"] = serde_json::Value::Bool(true);
+    result["capabilities"]["documentRangeFormattingProvider"] =
+        serde_json::json!({ "rangesSupport": true });
+    if library_documents == library_sources::LibraryDocuments::Virtual {
+        result["capabilities"]["workspace"]["textDocumentContent"] =
+            serde_json::json!({ "schemes": [convert::LIBRARY_SCHEME] });
+    }
     connection
         .initialize_finish(initialize_id, result)
         .map_err(|error| error.to_string())?;
@@ -168,12 +178,21 @@ pub(crate) fn run_on_with_java(
         .is_some_and(|text_document| text_document.diagnostic.is_some());
     state.diagnostics_refresh = diagnostics_refresh;
     state.refreshes = ClientRefreshes::of(&params.capabilities);
+    state.applies_edits = params
+        .capabilities
+        .workspace
+        .as_ref()
+        .and_then(|workspace| workspace.apply_edit)
+        .unwrap_or(false);
     if watches_files(&params.capabilities) {
         state.register_file_watchers();
     }
     state.diagnostics_config = Arc::new(diagnostics_config);
     state.formatting = Arc::new(formatting);
     state.code_lens_config = code_lens_config;
+    state.code_actions = code_actions::CodeActionSupport::of(&params.capabilities);
+    state.resolves_symbol_ranges = resolves_symbol_ranges(&params.capabilities);
+    state.library_documents = library_documents;
     if let Some(directory) = agent_sockets {
         state.agent_sockets = agent::listen(&directory, &state.folders, &state.task_sender);
     }
@@ -268,7 +287,13 @@ fn capabilities() -> ServerCapabilities {
         implementation_provider: Some(lsp_types::ImplementationProviderCapability::Simple(true)),
         type_definition_provider: Some(lsp_types::TypeDefinitionProviderCapability::Simple(true)),
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
-        code_action_provider: Some(lsp_types::CodeActionProviderCapability::Simple(true)),
+        code_action_provider: Some(lsp_types::CodeActionProviderCapability::Options(
+            lsp_types::CodeActionOptions {
+                code_action_kinds: Some(code_actions::kinds()),
+                resolve_provider: Some(true),
+                work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+            },
+        )),
         completion_provider: Some(lsp_types::CompletionOptions {
             trigger_characters: Some(vec![".".to_owned(), ":".to_owned()]),
             resolve_provider: Some(true),
@@ -307,8 +332,21 @@ fn capabilities() -> ServerCapabilities {
             }),
         )),
         document_symbol_provider: Some(OneOf::Left(true)),
+        inline_value_provider: Some(OneOf::Left(true)),
+        document_link_provider: Some(lsp_types::DocumentLinkOptions {
+            resolve_provider: Some(true),
+            work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+        }),
         document_formatting_provider: Some(OneOf::Left(true)),
-        workspace_symbol_provider: Some(OneOf::Left(true)),
+        document_range_formatting_provider: Some(OneOf::Left(true)),
+        document_on_type_formatting_provider: Some(lsp_types::DocumentOnTypeFormattingOptions {
+            first_trigger_character: formatting::TYPED_FIRST.to_owned(),
+            more_trigger_character: Some(vec![formatting::TYPED_MORE.to_owned()]),
+        }),
+        workspace_symbol_provider: Some(OneOf::Right(lsp_types::WorkspaceSymbolOptions {
+            resolve_provider: Some(true),
+            work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+        })),
         workspace: Some(lsp_types::WorkspaceServerCapabilities {
             workspace_folders: Some(lsp_types::WorkspaceFoldersServerCapabilities {
                 supported: Some(true),
@@ -317,6 +355,8 @@ fn capabilities() -> ServerCapabilities {
             file_operations: Some(lsp_types::WorkspaceFileOperationsServerCapabilities {
                 will_rename: Some(kotlin_files_and_folders()),
                 did_rename: Some(kotlin_files_and_folders()),
+                did_create: Some(kotlin_files_and_folders()),
+                did_delete: Some(kotlin_files_and_folders()),
                 ..lsp_types::WorkspaceFileOperationsServerCapabilities::default()
             }),
         }),
@@ -330,6 +370,22 @@ fn capabilities() -> ServerCapabilities {
         }),
         ..ServerCapabilities::default()
     }
+}
+
+/// Whether the client asks for a workspace symbol's range only when one
+/// is chosen (`workspaceSymbol/resolve`).
+fn resolves_symbol_ranges(capabilities: &lsp_types::ClientCapabilities) -> bool {
+    capabilities
+        .workspace
+        .as_ref()
+        .and_then(|workspace| workspace.symbol.as_ref())
+        .and_then(|symbol| symbol.resolve_support.as_ref())
+        .is_some_and(|support| {
+            support
+                .properties
+                .iter()
+                .any(|property| property == "location.range")
+        })
 }
 
 /// UTF-8 columns when the client offers them — the text's own unit,
@@ -529,6 +585,9 @@ struct GlobalState {
     formatting: Arc<formatting::FormattingConfig>,
     /// Which code lenses the client wants.
     code_lens_config: code_lens::CodeLensConfig,
+    code_actions: code_actions::CodeActionSupport,
+    resolves_symbol_ranges: bool,
+    library_documents: library_sources::LibraryDocuments,
     /// The sockets agents ask on, one per workspace folder no other host
     /// listens for.
     agent_sockets: Vec<agent::ListeningSocket>,
@@ -543,6 +602,8 @@ struct GlobalState {
     diagnostics_generations: FxHashMap<FileId, u64>,
     next_diagnostics_generation: u64,
     refreshes: ClientRefreshes,
+    /// The client applies the server's edits (`workspace/applyEdit`).
+    applies_edits: bool,
     /// For the log: how many requests the client sent.
     requests_received: u64,
     /// The requests sent to the pool and not answered yet, each with what
@@ -617,6 +678,9 @@ impl GlobalState {
             diagnostics_config: Arc::default(),
             formatting: Arc::default(),
             code_lens_config: code_lens::CodeLensConfig::default(),
+            code_actions: code_actions::CodeActionSupport::default(),
+            resolves_symbol_ranges: false,
+            library_documents: library_sources::LibraryDocuments::Files,
             agent_sockets: Vec::new(),
             pending_agent_requests: Vec::new(),
             gradle_export: true,
@@ -625,6 +689,7 @@ impl GlobalState {
             diagnostics_generations: FxHashMap::default(),
             next_diagnostics_generation: 0,
             refreshes: ClientRefreshes::default(),
+            applies_edits: false,
             requests_received: 0,
             in_flight: FxHashMap::default(),
             sent_tokens: Arc::default(),
@@ -954,7 +1019,7 @@ impl GlobalState {
                         .emit();
                     return;
                 }
-                let Some(uri) = convert::uri_of(self.vfs.path(file)) else {
+                let Some(uri) = self.library_documents.uri_of(self.vfs.path(file)) else {
                     return;
                 };
                 self.notify::<notification::PublishDiagnostics>(
@@ -1625,40 +1690,15 @@ impl GlobalState {
     /// is gone, what's at the new ones read — sources open in the editor
     /// excepted, which it tells of itself.
     fn on_renamed_files(&mut self, renames: Vec<lsp_types::FileRename>) {
-        let path_of = |uri: &str| {
-            uri.parse::<lsp_types::Uri>()
-                .ok()
-                .and_then(|uri| convert::path_of(&uri))
-        };
         let mut moved = 0usize;
         for rename in renames {
-            let (Some(old), Some(new)) = (path_of(&rename.old_uri), path_of(&rename.new_uri))
+            let (Some(old), Some(new)) =
+                (path_of_uri(&rename.old_uri), path_of_uri(&rename.new_uri))
             else {
                 continue;
             };
-            let gone: Vec<PathBuf> = self
-                .vfs
-                .paths()
-                .iter()
-                .filter(|path| path.starts_with(&old))
-                .cloned()
-                .collect();
-            for path in gone {
-                let open = self
-                    .vfs
-                    .file_id(&path)
-                    .is_some_and(|file| self.open_documents.contains_key(&file));
-                if !open {
-                    self.vfs.set_contents(&path, None);
-                }
-            }
-            let arrived = walkdir::WalkDir::new(&new)
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file())
-                .map(|entry| entry.into_path())
-                .filter(|path| syntax::Language::of_path(path).is_some());
-            for path in arrived {
+            self.drop_sources_under(&old);
+            for path in sources_under(&new) {
                 let text = std::fs::read_to_string(&path).ok().map(Arc::from);
                 self.vfs.set_contents(&path, text);
                 moved += 1;
@@ -1667,6 +1707,84 @@ impl GlobalState {
         Event::debug("files-renamed").count("sources", moved).emit();
         self.apply_vfs_changes();
         self.update_diagnostics(self.open_documents.keys().copied().collect());
+    }
+
+    /// `workspace/didCreateFiles`: the new sources (a folder's too) are
+    /// read; a new Kotlin file with nothing in it gets the `package` line
+    /// its directory implies, when the client applies edits.
+    fn on_created_files(&mut self, created: Vec<lsp_types::FileCreate>) {
+        let mut read = 0usize;
+        let mut to_package: Vec<(PathBuf, String)> = Vec::new();
+        for create in created {
+            let Some(created) = path_of_uri(&create.uri) else {
+                continue;
+            };
+            for path in sources_under(&created) {
+                let open_text = self
+                    .vfs
+                    .file_id(&path)
+                    .filter(|file| self.open_documents.contains_key(file))
+                    .and_then(|file| self.vfs.contents(file).cloned());
+                let is_open = open_text.is_some();
+                let text = open_text.or_else(|| std::fs::read_to_string(&path).ok().map(Arc::from));
+                let is_kotlin = syntax::Language::of_path(&path) == Some(syntax::Language::Kotlin);
+                let empty = text.as_deref().is_some_and(|text| text.trim().is_empty());
+                let package = self
+                    .model
+                    .directory_package(&path)
+                    .filter(|package| !package.is_root());
+                if let (true, true, Some(package)) = (is_kotlin, empty, package) {
+                    to_package.push((path.clone(), package.to_string()));
+                }
+                if !is_open {
+                    self.vfs.set_contents(&path, text);
+                    read += 1;
+                }
+            }
+        }
+        Event::debug("files-created")
+            .count("sources", read)
+            .count("packaged", to_package.len())
+            .emit();
+        self.apply_vfs_changes();
+        self.update_diagnostics(self.open_documents.keys().copied().collect());
+        if self.applies_edits && !to_package.is_empty() {
+            self.send_request::<request::ApplyWorkspaceEdit>(package_lines(&to_package));
+        }
+    }
+
+    /// `workspace/didDeleteFiles`: the sources deleted (a folder's too)
+    /// are dropped.
+    fn on_deleted_files(&mut self, deleted: Vec<lsp_types::FileDelete>) {
+        for delete in deleted {
+            if let Some(path) = path_of_uri(&delete.uri) {
+                self.drop_sources_under(&path);
+            }
+        }
+        Event::debug("files-deleted").emit();
+        self.apply_vfs_changes();
+        self.update_diagnostics(self.open_documents.keys().copied().collect());
+    }
+
+    /// Drops the sources at `path` or under it, except those open in the
+    /// editor (the editor's to report).
+    fn drop_sources_under(&mut self, path: &std::path::Path) {
+        let gone: Vec<PathBuf> = self
+            .vfs
+            .paths()
+            .iter()
+            .filter(|known| known.starts_with(path))
+            .cloned()
+            .collect();
+        for known in gone {
+            let open = self
+                .vfs
+                .file_id(&known)
+                .is_some_and(|file| self.open_documents.contains_key(&file));
+            if !open {
+                self.vfs.set_contents(&known, None);
+            }
+        }
     }
 
     fn is_model_file(&self, path: &std::path::Path) -> bool {
@@ -1717,7 +1835,7 @@ impl GlobalState {
             });
             return;
         }
-        if request.method == request::Formatting::METHOD {
+        if formatting::METHODS.contains(&request.method.as_str()) {
             self.answer_on_pool(request, formatting::handle);
             return;
         }
@@ -1782,6 +1900,9 @@ impl GlobalState {
             diagnostics_config: self.diagnostics_config.clone(),
             formatting: self.formatting.clone(),
             code_lens_config: self.code_lens_config,
+            code_actions: self.code_actions,
+            resolves_symbol_ranges: self.resolves_symbol_ranges,
+            library_documents: self.library_documents,
             jdk_missing: self.jdk_missing,
             sent_tokens: self.sent_tokens.clone(),
             encoding: self.encoding,
@@ -2059,6 +2180,20 @@ impl GlobalState {
             }
             Err(notification) => notification,
         };
+        let notification = match cast_notification::<notification::DidCreateFiles>(notification) {
+            Ok(params) => {
+                self.on_created_files(params.files);
+                return;
+            }
+            Err(notification) => notification,
+        };
+        let notification = match cast_notification::<notification::DidDeleteFiles>(notification) {
+            Ok(params) => {
+                self.on_deleted_files(params.files);
+                return;
+            }
+            Err(notification) => notification,
+        };
         let notification =
             match cast_notification::<notification::DidChangeWatchedFiles>(notification) {
                 Ok(params) => {
@@ -2261,6 +2396,53 @@ impl GlobalState {
     }
 }
 
+/// The path of a `file:` URI as the client sends it in file operations.
+fn path_of_uri(uri: &str) -> Option<PathBuf> {
+    uri.parse::<lsp_types::Uri>()
+        .ok()
+        .and_then(|uri| convert::path_of(&uri))
+}
+
+/// The Kotlin and Java files at `path`: it, or those under it.
+fn sources_under(path: &std::path::Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(path)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .map(walkdir::DirEntry::into_path)
+        .filter(|path| syntax::Language::of_path(path).is_some())
+        .collect()
+}
+
+/// The edit starting each file with its `package` line.
+fn package_lines(files: &[(PathBuf, String)]) -> lsp_types::ApplyWorkspaceEditParams {
+    let changes = files
+        .iter()
+        .filter_map(|(path, package)| {
+            let uri = convert::uri_of(path)?;
+            let start = lsp_types::Position::new(0, 0);
+            let edit = lsp_types::TextEdit {
+                range: lsp_types::Range::new(start, start),
+                new_text: format!("package {}\n\n", syntax::names::escaped_path(package)),
+            };
+            Some(lsp_types::TextDocumentEdit {
+                text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: None,
+                },
+                edits: vec![OneOf::Left(edit)],
+            })
+        })
+        .collect();
+    lsp_types::ApplyWorkspaceEditParams {
+        label: Some("Add the package line".to_owned()),
+        edit: lsp_types::WorkspaceEdit {
+            document_changes: Some(lsp_types::DocumentChanges::Edits(changes)),
+            ..lsp_types::WorkspaceEdit::default()
+        },
+    }
+}
+
 /// The `[vendor, release]` a download command names (`["temurin", 21]`).
 fn chosen_jdk(arguments: &[serde_json::Value]) -> Option<(jdk_download::Vendor, u32)> {
     let [vendor, release] = arguments else {
@@ -2377,7 +2559,11 @@ const KNOWN_METHODS: &[&str] = &[
     "textDocument/prepareRename",
     "textDocument/rename",
     "textDocument/documentSymbol",
+    "textDocument/documentLink",
+    "documentLink/resolve",
     "workspace/symbol",
+    "workspaceSymbol/resolve",
+    "workspace/textDocumentContent",
     "textDocument/foldingRange",
     "textDocument/selectionRange",
     "textDocument/codeLens",
@@ -2387,7 +2573,9 @@ const KNOWN_METHODS: &[&str] = &[
     "textDocument/semanticTokens/range",
     "textDocument/inlayHint",
     "inlayHint/resolve",
+    "textDocument/inlineValue",
     "textDocument/codeAction",
+    "codeAction/resolve",
     "textDocument/diagnostic",
     "workspace/diagnostic",
     "workspace/executeCommand",
@@ -2399,6 +2587,9 @@ const KNOWN_METHODS: &[&str] = &[
     "callHierarchy/incomingCalls",
     "callHierarchy/outgoingCalls",
     "textDocument/formatting",
+    "textDocument/rangeFormatting",
+    "textDocument/rangesFormatting",
+    "textDocument/onTypeFormatting",
     "shutdown",
 ];
 

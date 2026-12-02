@@ -1093,6 +1093,576 @@ fn formatting_runs_the_configured_formatter_and_shows_its_complaints_only_to_the
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+// The formatter is a shell script.
+#[cfg(unix)]
+#[test]
+fn a_range_ranges_and_a_typed_brace_get_formatting_of_their_lines_only() {
+    let root = workspace("ranges");
+    let file = root.join("src/main/kotlin/app/Main.kt");
+    let text = "package app\n\nfun main() {\nval first=1\nval second=2\nval third=3\n}\n";
+    std::fs::write(&file, text).unwrap();
+    // Indents each `val x=1` and spaces it out.
+    let formatter = root.join("fake-ktrs");
+    script(
+        &formatter,
+        "sed 's/^val \\([a-z]*\\)=\\([0-9]*\\)$/    val \\1 = \\2/'",
+    );
+    let (mut client, initialized) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false, "formatting": { "path": formatter } }),
+        json!({}),
+    );
+    let capabilities = &initialized["capabilities"];
+    assert_eq!(
+        capabilities["documentRangeFormattingProvider"],
+        json!({ "rangesSupport": true })
+    );
+    assert_eq!(
+        capabilities["documentOnTypeFormattingProvider"],
+        json!({ "firstTriggerCharacter": "}", "moreTriggerCharacter": ["\n"] })
+    );
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let line = |number: u32| json!({ "start": { "line": number, "character": 0 }, "end": { "line": number, "character": 3 } });
+    let indented = |number: u32, name: &str| {
+        let written = format!("val {name}=");
+        json!({
+            "range": {
+                "start": { "line": number, "character": 0 },
+                "end": { "line": number, "character": written.len() },
+            },
+            "newText": format!("    val {name} = "),
+        })
+    };
+    let options = json!({ "tabSize": 4, "insertSpaces": true });
+    let range = client.request_result(
+        "textDocument/rangeFormatting",
+        json!({ "textDocument": { "uri": uri(&file) }, "range": line(4), "options": options }),
+    );
+    assert_eq!(range.unwrap(), json!([indented(4, "second")]));
+    let ranges = client.request_result(
+        "textDocument/rangesFormatting",
+        json!({
+            "textDocument": { "uri": uri(&file) },
+            "ranges": [line(3), line(5)],
+            "options": options,
+        }),
+    );
+    assert_eq!(
+        ranges.unwrap(),
+        json!([indented(3, "first"), indented(5, "third")])
+    );
+    // The `}` closing `main` formats its body.
+    let typed = client.request_result(
+        "textDocument/onTypeFormatting",
+        json!({
+            "textDocument": { "uri": uri(&file) },
+            "position": { "line": 6, "character": 1 },
+            "ch": "}",
+            "options": options,
+        }),
+    );
+    assert_eq!(
+        typed.unwrap(),
+        json!([
+            indented(3, "first"),
+            indented(4, "second"),
+            indented(5, "third")
+        ])
+    );
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_new_line_in_a_kdoc_gets_its_star_as_it_is_typed() {
+    let root = workspace("kdoc-typing");
+    let file = root.join("src/main/kotlin/app/Main.kt");
+    let text = "package app\n\n/**\n * Totals.\n \n */\nfun total() = 1\n";
+    std::fs::write(&file, text).unwrap();
+    let mut client = Client::start_with(
+        &root,
+        json!({ "gradleExport": false, "formatting": { "formatter": "off" } }),
+    );
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let typed = |client: &mut Client, line: u32, character: u32| {
+        client.request_result(
+            "textDocument/onTypeFormatting",
+            json!({
+                "textDocument": { "uri": uri(&file) },
+                "position": { "line": line, "character": character },
+                "ch": "\n",
+                "options": { "tabSize": 4, "insertSpaces": true },
+            }),
+        )
+    };
+    assert_eq!(
+        typed(&mut client, 4, 1).unwrap(),
+        json!([{
+            "range": {
+                "start": { "line": 4, "character": 0 },
+                "end": { "line": 4, "character": 1 },
+            },
+            "newText": " * ",
+        }])
+    );
+    assert_eq!(typed(&mut client, 7, 0).unwrap(), Value::Null);
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn source_actions_organize_the_imports_now_or_when_resolved_and_say_why_not() {
+    let root = workspace("organize");
+    let sources = root.join("src/main/kotlin/app");
+    std::fs::create_dir_all(sources.join("money")).unwrap();
+    std::fs::write(
+        sources.join("money").join("Money.kt"),
+        "package app.money\n\nclass Money\n",
+    )
+    .unwrap();
+    let file = sources.join("Main.kt");
+    let text = "package app\n\nimport kotlin.collections.List\nimport app.money.Money\n\nfun main(money: Money) = money\n";
+    std::fs::write(&file, text).unwrap();
+    let organized = json!({
+        "documentChanges": [{
+            "textDocument": { "uri": uri(&file), "version": null },
+            "edits": [{
+                "range": {
+                    "start": { "line": 2, "character": 0 },
+                    "end": { "line": 4, "character": 0 },
+                },
+                "newText": "import app.money.Money\n",
+            }],
+        }],
+    });
+    let organize = |client: &mut Client| {
+        client
+            .request_result(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": { "uri": uri(&file) },
+                    "range": { "start": { "line": 5, "character": 0 }, "end": { "line": 5, "character": 0 } },
+                    "context": { "diagnostics": [], "only": ["source.organizeImports"] },
+                }),
+            )
+            .unwrap()
+    };
+
+    // A client that doesn't resolve: the edit comes with the action, and
+    // only the kind asked for comes.
+    let (mut client, initialized) =
+        Client::start_offering(&root, json!({ "gradleExport": false }), json!({}));
+    assert_eq!(
+        initialized["capabilities"]["codeActionProvider"],
+        json!({
+            "codeActionKinds": ["quickfix", "source", "source.organizeImports", "source.fixAll"],
+            "resolveProvider": true,
+        })
+    );
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let actions = organize(&mut client);
+    assert_eq!(
+        actions,
+        json!([{
+            "title": "Organize imports",
+            "kind": "source.organizeImports",
+            "edit": organized,
+        }])
+    );
+    client.shut_down();
+
+    // One that resolves edits and shows disabled actions.
+    let (mut client, _) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "textDocument": { "codeAction": {
+            "resolveSupport": { "properties": ["edit"] },
+            "disabledSupport": true,
+        } } }),
+    );
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let actions = organize(&mut client);
+    assert_eq!(actions[0]["edit"], Value::Null, "{actions}");
+    let resolved = client
+        .request_result("codeAction/resolve", actions[0].clone())
+        .unwrap();
+    assert_eq!(resolved["edit"], organized);
+    client.shut_down();
+
+    // Organized already, to a client that shows why an action can't apply.
+    let tidy = "package app\n\nimport app.money.Money\n\nfun main(money: Money) = money\n";
+    std::fs::write(&file, tidy).unwrap();
+    let (mut client, _) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "textDocument": { "codeAction": { "disabledSupport": true } } }),
+    );
+    client.wait_for_load(1);
+    client.open(&file, tidy);
+    assert_eq!(
+        organize(&mut client),
+        json!([{
+            "title": "Organize imports",
+            "kind": "source.organizeImports",
+            "disabled": { "reason": "The imports are organized" },
+        }])
+    );
+    client.shut_down();
+
+    // Nor is an action with nothing to do offered to be resolved.
+    let (mut client, _) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] } } } }),
+    );
+    client.wait_for_load(1);
+    client.open(&file, tidy);
+    let offered = client
+        .request_result(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri(&file) },
+                "range": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 0 } },
+                "context": { "diagnostics": [] },
+            }),
+        )
+        .unwrap();
+    let titles: Vec<&str> = offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|action| action["title"].as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Invalidate caches and restart kotlin-analyzer"],
+        "{offered}"
+    );
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn kdoc_names_and_web_addresses_are_links_to_their_places() {
+    let root = workspace("links");
+    let sources = root.join("src/main/kotlin/app");
+    std::fs::write(
+        sources.join("Money.kt"),
+        "package app\n\nclass Money(val amount: Long)\n",
+    )
+    .unwrap();
+    let file = sources.join("Wallet.kt");
+    let text =
+        "package app\n\n/** Holds [Money]; see https://example.com/wallet. */\nclass Wallet\n";
+    std::fs::write(&file, text).unwrap();
+    let (mut client, initialized) =
+        Client::start_offering(&root, json!({ "gradleExport": false }), json!({}));
+    assert_eq!(
+        initialized["capabilities"]["documentLinkProvider"],
+        json!({ "resolveProvider": true })
+    );
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let links = client
+        .request_result(
+            "textDocument/documentLink",
+            json!({ "textDocument": { "uri": uri(&file) } }),
+        )
+        .unwrap();
+    let money = sources.join("Money.kt");
+    assert_eq!(
+        links,
+        json!([
+            {
+                "range": { "start": { "line": 2, "character": 11 }, "end": { "line": 2, "character": 16 } },
+                "target": format!("{}#L3,7", uri(&money)),
+            },
+            {
+                "range": { "start": { "line": 2, "character": 23 }, "end": { "line": 2, "character": 49 } },
+                "target": "https://example.com/wallet",
+            },
+        ])
+    );
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_new_empty_kotlin_file_gets_its_package_line_and_a_deleted_one_goes() {
+    let root = workspace("file-operations");
+    let sources = root.join("src/main/kotlin/app");
+    let old = sources.join("Old.kt");
+    std::fs::write(&old, "package app\n\nclass Obsolete\n").unwrap();
+    let (mut client, initialized) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "workspace": { "applyEdit": true } }),
+    );
+    let operations = &initialized["capabilities"]["workspace"]["fileOperations"];
+    assert!(
+        operations["didCreate"]["filters"].is_array(),
+        "{operations}"
+    );
+    assert!(
+        operations["didDelete"]["filters"].is_array(),
+        "{operations}"
+    );
+    client.wait_for_load(1);
+    assert_eq!(client.workspace_symbols("Obsolete"), ["Obsolete"]);
+
+    // A new folder with an empty file, and one that has text already.
+    let billing = sources.join("billing");
+    std::fs::create_dir_all(&billing).unwrap();
+    let invoice = billing.join("Invoice.kt");
+    std::fs::write(&invoice, "").unwrap();
+    std::fs::write(billing.join("Tax.kt"), "class Tax\n").unwrap();
+    client.notify(
+        "workspace/didCreateFiles",
+        json!({ "files": [{ "uri": uri(&billing) }] }),
+    );
+    let request = client.take_server_request("workspace/applyEdit");
+    assert_eq!(
+        request.params["edit"],
+        json!({
+            "documentChanges": [{
+                "textDocument": { "uri": uri(&invoice), "version": null },
+                "edits": [{
+                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                    "newText": "package app.billing\n\n",
+                }],
+            }],
+        })
+    );
+    client.reply(request, json!({ "applied": true }));
+    assert_eq!(client.workspace_symbols("Tax"), ["Tax"]);
+
+    std::fs::remove_file(&old).unwrap();
+    client.notify(
+        "workspace/didDeleteFiles",
+        json!({ "files": [{ "uri": uri(&old) }] }),
+    );
+    assert_eq!(client.workspace_symbols("Obsolete"), Vec::<String>::new());
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The newest kotlin-stdlib jar in the Gradle cache, when there is one.
+fn cached_kotlin_stdlib() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let root = Path::new(&home)
+        .join(".gradle")
+        .join("caches")
+        .join("modules-2")
+        .join("files-2.1")
+        .join("org.jetbrains.kotlin")
+        .join("kotlin-stdlib");
+    let mut jars: Vec<PathBuf> = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(walkdir::DirEntry::into_path)
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            name.starts_with("kotlin-stdlib-2")
+                && name.ends_with(".jar")
+                && !name.contains("sources")
+        })
+        .collect();
+    jars.sort();
+    jars.pop()
+}
+
+/// A workspace `name` whose one module depends on the kotlin-stdlib jar
+/// `stdlib`, with one file.
+fn workspace_with_stdlib(name: &str, stdlib: &Path) -> PathBuf {
+    let root = workspace(name);
+    let model = json!({
+        "version": 1,
+        "modules": [{
+            "path": ":",
+            "directory": ".",
+            "sourceSets": [{
+                "name": "main",
+                "kind": "main",
+                "sourceDirectories": ["src/main/kotlin"],
+                "libraries": [{ "coordinates": "org.jetbrains.kotlin:kotlin-stdlib", "jar": stdlib }],
+            }],
+        }],
+    });
+    let model_file = project_model::project_json_in(&root);
+    std::fs::create_dir_all(model_file.parent().unwrap()).unwrap();
+    std::fs::write(&model_file, model.to_string()).unwrap();
+    std::fs::write(
+        root.join("src/main/kotlin/app/Use.kt"),
+        "package app\nclass Use\n",
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn library_classes_a_symbol_search_finds_are_read_when_one_is_chosen() {
+    let Some(stdlib) = cached_kotlin_stdlib() else {
+        eprintln!("skipped: no kotlin-stdlib in the Gradle cache");
+        return;
+    };
+    let root = workspace_with_stdlib("symbol-resolve", &stdlib);
+    let (mut client, initialized) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "workspace": { "symbol": { "resolveSupport": { "properties": ["location.range"] } } } }),
+    );
+    assert_eq!(
+        initialized["capabilities"]["workspaceSymbolProvider"],
+        json!({ "resolveProvider": true })
+    );
+    client.wait_for_load(1);
+    let found = client.request("workspace/symbol", json!({ "query": "ArrayDeq" }));
+    let [array_deque] = found.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        panic!("one class: {found}");
+    };
+    assert_eq!(array_deque["name"], "ArrayDeque");
+    assert_eq!(array_deque["containerName"], "kotlin.collections");
+    // Unread: its archive, no range.
+    assert_eq!(array_deque["location"], json!({ "uri": uri(&stdlib) }));
+    let resolved = client
+        .request_result("workspaceSymbol/resolve", array_deque.clone())
+        .unwrap();
+    let location = &resolved["location"];
+    assert!(location["range"]["start"]["line"].is_u64(), "{resolved}");
+    let read_file = location["uri"].as_str().unwrap_or_default();
+    assert!(read_file.starts_with("file:///"), "{resolved}");
+    assert_ne!(location["uri"], json!(uri(&stdlib)), "{resolved}");
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_client_reading_document_content_reads_library_sources_as_documents() {
+    let Some(stdlib) = cached_kotlin_stdlib() else {
+        eprintln!("skipped: no kotlin-stdlib in the Gradle cache");
+        return;
+    };
+    let root = workspace_with_stdlib("library-documents", &stdlib);
+    let (mut client, initialized) = Client::start_offering(
+        &root,
+        json!({ "gradleExport": false }),
+        json!({ "workspace": {
+            "symbol": { "resolveSupport": { "properties": ["location.range"] } },
+            "textDocumentContent": { "dynamicRegistration": false },
+        } }),
+    );
+    assert_eq!(
+        initialized["capabilities"]["workspace"]["textDocumentContent"],
+        json!({ "schemes": ["kotlin-analyzer-library"] })
+    );
+    client.wait_for_load(1);
+    let found = client.request("workspace/symbol", json!({ "query": "ArrayDeq" }));
+    let resolved = client
+        .request_result("workspaceSymbol/resolve", found[0].clone())
+        .unwrap();
+    let document = resolved["location"]["uri"].as_str().unwrap_or_default();
+    assert!(
+        document.starts_with("kotlin-analyzer-library:///"),
+        "{resolved}"
+    );
+    let content = client
+        .request_result("workspace/textDocumentContent", json!({ "uri": document }))
+        .unwrap();
+    let text = content["text"].as_str().unwrap_or_default();
+    assert!(text.contains("class ArrayDeque"), "{content}");
+    // Gone from the cache, it's written again from its archive.
+    let written = super::convert::path_of(&document.parse().unwrap()).unwrap();
+    std::fs::remove_file(&written).unwrap();
+    let again = client
+        .request_result("workspace/textDocumentContent", json!({ "uri": document }))
+        .unwrap();
+    assert_eq!(again, content);
+    assert!(written.exists());
+    // Opened, it's known by that URI alone: never as the file it is.
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": document, "languageId": "kotlin", "version": 1, "text": text } }),
+    );
+    let hierarchy = client.request(
+        "textDocument/prepareTypeHierarchy",
+        json!({
+            "textDocument": { "uri": document },
+            "position": resolved["location"]["range"]["start"],
+        }),
+    );
+    let spelled = hierarchy.to_string();
+    assert!(hierarchy[0]["name"] == "ArrayDeque", "{spelled}");
+    assert!(!spelled.contains("file:"), "{spelled}");
+    // Only what the server wrote is read: not a workspace file, nor a
+    // library file's path left by `..`.
+    let workspace_file = uri(&root.join("src/main/kotlin/app/Use.kt")).replacen(
+        "file:",
+        "kotlin-analyzer-library:",
+        1,
+    );
+    let leaving = document.replacen("/library-sources/", "/library-sources/../", 1);
+    for refused in [workspace_file, leaving] {
+        let answer =
+            client.request_result("workspace/textDocumentContent", json!({ "uri": refused }));
+        assert!(answer.is_err(), "{refused}: {answer:?}");
+    }
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_stopped_debugger_is_told_which_names_to_show_the_values_of() {
+    let root = workspace("inline-values");
+    let file = root.join("src/main/kotlin/app/Main.kt");
+    let text = "package app\n\nfun total(price: Int): Int {\n    val doubled = price * 2\n    return doubled\n}\n";
+    std::fs::write(&file, text).unwrap();
+    let (mut client, initialized) =
+        Client::start_offering(&root, json!({ "gradleExport": false }), json!({}));
+    assert_eq!(initialized["capabilities"]["inlineValueProvider"], true);
+    client.wait_for_load(1);
+    client.open(&file, text);
+    let values = client
+        .request_result(
+            "textDocument/inlineValue",
+            json!({
+                "textDocument": { "uri": uri(&file) },
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 6, "character": 0 } },
+                "context": {
+                    "frameId": 1,
+                    "stoppedLocation": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 4 } },
+                },
+            }),
+        )
+        .unwrap();
+    let lookup = |line: u32, start: u32, name: &str| {
+        json!({
+            "range": {
+                "start": { "line": line, "character": start },
+                "end": { "line": line, "character": start + name.len() as u32 },
+            },
+            "variableName": name,
+            "caseSensitiveLookup": true,
+        })
+    };
+    assert_eq!(
+        values,
+        json!([
+            lookup(2, 10, "price"),
+            lookup(3, 8, "doubled"),
+            lookup(3, 18, "price")
+        ])
+    );
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn code_lenses_run_tests_and_count_references_when_resolved_and_selection_grows() {
     let root = workspace("lenses");

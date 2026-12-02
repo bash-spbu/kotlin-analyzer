@@ -67,6 +67,11 @@ impl TokenModifiers {
         "defaultLibrary",
     ];
 
+    /// Whether every modifier of `other` is set.
+    pub fn has(self, other: TokenModifiers) -> bool {
+        self.0 & other.0 == other.0
+    }
+
     fn with(self, other: TokenModifiers) -> TokenModifiers {
         TokenModifiers(self.0 | other.0)
     }

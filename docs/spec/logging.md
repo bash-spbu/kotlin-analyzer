@@ -44,8 +44,11 @@ tells the user, on their machine, which file a hash stands for.
   (how it ended — ok, cancelled, error and its code —, how many items, how
   long it waited and took), each document opened, changed or closed (its size in bytes
   and lines, its version), each diagnostics run (the file, its version, how
-  many found, how long), files changed on disk (how many), stale results
-  dropped, each formatting (`formatted`: the formatter, the style, whether
+  many found, how long), files changed on disk (how many), files the
+  editor created (`files-created`: how many sources read, how many got a
+  `package` line) or deleted (`files-deleted`), stale results
+  dropped, each formatting (`formatted`: what was formatted — `document`,
+  or `lines` for a range or a typed `}` —, the formatter, the style, whether
   it ran from the `PATH`, an executable or a jar, how it ended —
   `formatted`, `not-found`, `not-started`, `timed-out`, `rejected` and the
   exit code, `not-utf8` —, how long, how many bytes the edit replaced), each agent's query

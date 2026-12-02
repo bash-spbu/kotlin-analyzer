@@ -241,11 +241,7 @@ fn location(
     let Some(text) = snapshot.analysis.file_text(range.file)? else {
         return Ok(None);
     };
-    let Some(uri) = snapshot
-        .paths
-        .get(range.file.index())
-        .and_then(|path| convert::uri_of(path))
-    else {
+    let Some(uri) = snapshot.uri_of_file(range.file) else {
         return Ok(None);
     };
     let index = LineIndex::with_unit(&text, snapshot.encoding);
@@ -404,10 +400,7 @@ pub(super) fn workspace_edit(
     for (file, edits) in change.edits {
         let (Some(text), Some(uri)) = (
             snapshot.analysis.file_text(file)?,
-            snapshot
-                .paths
-                .get(file.index())
-                .and_then(|path| convert::uri_of(path)),
+            snapshot.uri_of_file(file),
         ) else {
             continue;
         };

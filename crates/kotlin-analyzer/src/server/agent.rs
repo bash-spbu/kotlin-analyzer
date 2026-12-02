@@ -200,10 +200,13 @@ impl Answers<'_> {
     }
 
     fn symbols(&self, query: &str) -> Cancellable<Result<String, String>> {
-        let targets = self
+        let targets: Vec<NavigationTarget> = self
             .snapshot
             .analysis
-            .workspace_symbols(query, SYMBOL_LIMIT)?;
+            .workspace_symbols(query, SYMBOL_LIMIT, ide::LibraryReading::Now)?
+            .into_iter()
+            .filter_map(ide::FoundSymbol::located)
+            .collect();
         self.targets(&targets, &format!("No declaration matches `{query}`"))
     }
 

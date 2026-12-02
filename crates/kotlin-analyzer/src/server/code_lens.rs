@@ -117,11 +117,7 @@ pub(super) fn handle(snapshot: &Snapshot, method: &str, params: &Value) -> Cance
     let Some(text) = snapshot.analysis.file_text(file)? else {
         return Ok(Value::Null);
     };
-    let Some(uri) = snapshot
-        .paths
-        .get(file.index())
-        .and_then(|path| convert::uri_of(path))
-    else {
+    let Some(uri) = snapshot.uri_of_file(file) else {
         return Ok(Value::Null);
     };
     let index = LineIndex::with_unit(&text, snapshot.encoding);
@@ -285,10 +281,7 @@ fn reference_locations(
         let Some(reference_text) = snapshot.analysis.file_text(reference.file)? else {
             continue;
         };
-        let reference_uri = snapshot
-            .paths
-            .get(reference.file.index())
-            .and_then(|path| convert::uri_of(path));
+        let reference_uri = snapshot.uri_of_file(reference.file);
         let Some(reference_uri) = reference_uri else {
             continue;
         };

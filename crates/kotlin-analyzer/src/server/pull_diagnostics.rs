@@ -25,7 +25,6 @@ use super::progress::Progress;
 use serde_json::Value;
 use vfs::FileId;
 
-use super::convert;
 use super::handlers::{self, Snapshot};
 
 /// What the reports were made from: each file's text (hashed) and
@@ -197,11 +196,7 @@ pub(super) fn plan(
         to_check: Vec::new(),
     };
     for file in workspace_files {
-        let Some(uri) = snapshot
-            .paths
-            .get(file.index())
-            .and_then(|path| convert::uri_of(path))
-        else {
+        let Some(uri) = snapshot.uri_of_file(file) else {
             continue;
         };
         let Some(id) = ids.get(&file).cloned() else {

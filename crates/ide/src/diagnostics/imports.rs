@@ -306,6 +306,9 @@ enum ImportAnchor {
     FileAnnotations,
     /// Nothing: the import starts the file, a blank line after it.
     StartOfFile,
+    /// A `package` line being added at the offset, the imports going
+    /// right after it: a blank line after them.
+    AddedPackage,
 }
 
 impl ImportPlacement {
@@ -343,21 +346,155 @@ impl ImportPlacement {
         }
     }
 
+    /// Where imports go in a file whose `package` line is being added at
+    /// `offset`: after its last import, or else right after that line.
+    pub(crate) fn after_added_package(parse: &Parse, offset: usize) -> ImportPlacement {
+        let placement = ImportPlacement::of(parse);
+        if placement.anchor == ImportAnchor::LastImport {
+            return placement;
+        }
+        ImportPlacement {
+            offset,
+            anchor: ImportAnchor::AddedPackage,
+            unterminated: false,
+        }
+    }
+
     pub(crate) fn edit(&self, qualified: &str) -> TextEdit {
-        let import = format!("import {}\n", syntax::names::escaped_path(qualified));
+        self.edit_all(&[qualified.to_owned()])
+    }
+
+    /// The edit importing each of `qualified`, in that order.
+    pub(crate) fn edit_all(&self, qualified: &[String]) -> TextEdit {
+        let import: String = qualified
+            .iter()
+            .map(|qualified| format!("import {}\n", syntax::names::escaped_path(qualified)))
+            .collect();
         let line_break = if self.unterminated { "\n" } else { "" };
         let new_text = match self.anchor {
             ImportAnchor::LastImport => format!("{line_break}{import}"),
             ImportAnchor::Package | ImportAnchor::FileAnnotations => {
                 format!("{line_break}\n{import}")
             }
-            ImportAnchor::StartOfFile => format!("{import}\n"),
+            ImportAnchor::StartOfFile | ImportAnchor::AddedPackage => format!("{import}\n"),
         };
         TextEdit {
             range: TextRange::new(self.offset, self.offset),
             new_text,
         }
     }
+}
+
+/// The qualified names a missing name of the file needs imported, where
+/// exactly one declaration could be meant.
+pub(crate) fn certain_missing_imports(
+    db: &RootDatabase,
+    file: SourceFile,
+    parse: &Parse,
+) -> Vec<String> {
+    let mut certain: Vec<String> = Vec::new();
+    for (_, name, wanted) in missing_names(db, file, parse) {
+        if let [only] = &importable(db, file, name, &wanted)[..]
+            && !certain.contains(only)
+        {
+            certain.push(only.clone());
+        }
+    }
+    certain
+}
+
+/// The edits that leave the file's imports organized: what nothing uses
+/// dropped, `added` (qualified names) imported, sorted, each once; none
+/// when they are already. Imports with comments between them keep their
+/// order: the unused are removed and `added` follow the last. Imports
+/// added to a file without any go where `placement` says.
+pub(crate) fn organized(
+    parse: &Parse,
+    added: &[String],
+    placement: &ImportPlacement,
+) -> Vec<TextEdit> {
+    let text = parse.text();
+    let unused: FxHashSet<TextRange> = unused_imports(parse)
+        .iter()
+        .map(|diagnostic| diagnostic.range)
+        .collect();
+    let headers: Vec<SyntaxNode<'_>> = syntax::descendants(parse.root())
+        .filter(|node| node.kind() == "import_header")
+        .collect();
+    let (Some(first), Some(last)) = (headers.first(), headers.last()) else {
+        return match added {
+            [] => Vec::new(),
+            added => vec![placement.edit_all(added)],
+        };
+    };
+    let region = TextRange::new(
+        line_start(text, first.start_byte()),
+        line_end(text, last.end_byte()),
+    );
+    let is_unused = |header: &SyntaxNode<'_>| unused.contains(&TextRange::of(*header));
+    let mut between = text[region.start as usize..region.end as usize].to_owned();
+    for header in &headers {
+        between = between.replacen(parse.text_of(*header), "", 1);
+    }
+    let only_imports = between
+        .trim_matches(|char: char| char.is_whitespace() || char == ';')
+        .is_empty();
+    if !only_imports {
+        let mut edits: Vec<TextEdit> = headers
+            .iter()
+            .filter(|header| is_unused(header))
+            .map(|header| TextEdit {
+                range: TextRange::new(
+                    line_start(text, header.start_byte()),
+                    line_end(text, header.end_byte()),
+                ),
+                new_text: String::new(),
+            })
+            .collect();
+        if !added.is_empty() {
+            edits.push(placement.edit_all(added));
+        }
+        return edits;
+    }
+    let mut imported: Vec<String> = headers
+        .iter()
+        .filter(|header| !is_unused(header))
+        .map(|header| imported_text(parse.text_of(*header)))
+        .chain(
+            added
+                .iter()
+                .map(|qualified| syntax::names::escaped_path(qualified)),
+        )
+        .collect();
+    imported.sort();
+    imported.dedup();
+    let organized: String = imported
+        .iter()
+        .map(|import| format!("import {import}\n"))
+        .collect();
+    if organized == text[region.start as usize..region.end as usize] {
+        return Vec::new();
+    }
+    vec![TextEdit {
+        range: region,
+        new_text: organized,
+    }]
+}
+
+/// What an import imports, as written after `import` (`a.b.C as D`).
+fn imported_text(header: &str) -> String {
+    let imported = header.trim().strip_prefix("import").unwrap_or(header);
+    imported
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The offset the line `offset` is on starts at.
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |newline| newline + 1)
 }
 
 /// The offset just after the line `offset` is on.
@@ -413,9 +550,7 @@ fn unused_imports(parse: &Parse) -> Vec<Diagnostic> {
         if is_convention || used.contains(name) {
             continue;
         }
-        let start = text[..import.start_byte()]
-            .rfind('\n')
-            .map_or(0, |newline| newline + 1);
+        let start = line_start(text, import.start_byte());
         let end = line_end(text, import.end_byte());
         unused.push(Diagnostic {
             check: Check::UnusedImport,

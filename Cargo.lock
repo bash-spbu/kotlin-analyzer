@@ -498,6 +498,7 @@ dependencies = [
  "classfile",
  "crossbeam-channel",
  "debugger",
+ "dissimilar",
  "hir",
  "hir-def",
  "hir-ty",

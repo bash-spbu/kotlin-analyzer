@@ -4,7 +4,7 @@
 
 mod facts;
 pub(crate) mod imports;
-mod package;
+pub(crate) mod package;
 mod suppression;
 
 use hir::{FileId, RootDatabase, SourceDatabase};

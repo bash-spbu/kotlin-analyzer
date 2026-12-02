@@ -9,6 +9,7 @@ mod code_lens;
 mod completion;
 mod diagnostics;
 mod doc_markdown;
+mod document_links;
 mod document_symbols;
 mod file_interface;
 mod file_rename;
@@ -19,11 +20,14 @@ mod goto_type_definition;
 mod hierarchy;
 mod hover;
 mod inlay_hints;
+mod inline_values;
 mod navigation_target;
+mod on_type;
 mod references;
 mod selection_range;
 mod semantic_tokens;
 mod signature_help;
+mod source_actions;
 mod statistics;
 mod stored_memory;
 mod workspace_symbols;
@@ -37,6 +41,7 @@ use syntax::{SyntaxError, TextRange};
 pub use code_lens::{CodeLens, CodeLensKind, TestTarget};
 pub use completion::{CompletionItem, CompletionKind, Completions};
 pub use diagnostics::{Check, Diagnostic, DiagnosticsConfig, Fix, Severity, Stability, TextEdit};
+pub use document_links::{DocumentLink, LinkTarget};
 pub use document_symbols::DocumentSymbol;
 pub use file_interface::FileInterface;
 pub use file_rename::FileMove;
@@ -45,12 +50,15 @@ pub use hierarchy::{HierarchyCall, HierarchyItem, HierarchyKey};
 pub use hir::salsa::Cancelled;
 pub use hover::HoverResult;
 pub use inlay_hints::{HintTarget, InlayHint, InlayHintPart};
+pub use inline_values::InlineValue;
 pub use navigation_target::{NavigationFile, NavigationTarget, SymbolKind};
+pub use on_type::CommentContinuation;
 pub use references::{Access, FileRange, Highlight, RenameError, SourceChange};
 pub use semantic_tokens::{SemanticToken, TokenKind, TokenModifiers};
 pub use signature_help::{SignatureHelp, SignatureInformation};
 pub use statistics::{BodyStatistics, DeclarationStatistics, UnsettledName};
 pub use stored_memory::{StoredKind, StoredMemory};
+pub use workspace_symbols::{FoundSymbol, LibraryReading, UnreadSymbol};
 
 /// A result that a newer change may have cancelled.
 pub type Cancellable<T> = Result<T, Cancelled>;
@@ -210,6 +218,58 @@ impl Analysis {
         self.with_db(|db| folding::folding_ranges(db, file))
     }
 
+    /// The edits that organize `file`'s imports; none when they are.
+    pub fn organize_imports(&self, file: FileId) -> Cancellable<Vec<TextEdit>> {
+        self.with_db(|db| source_actions::organize_imports(db, file))
+    }
+
+    /// The edits that fix what is certainly wrong with `file`'s imports and
+    /// `package` line; none when nothing is.
+    pub fn fix_all(&self, file: FileId) -> Cancellable<Vec<TextEdit>> {
+        self.with_db(|db| source_actions::fix_all(db, file))
+    }
+
+    /// The web addresses in `file`'s comments and the names its KDoc links
+    /// to.
+    pub fn document_links(&self, file: FileId) -> Cancellable<Vec<DocumentLink>> {
+        self.with_db(|db| document_links::document_links(db, file))
+    }
+
+    /// Where the KDoc name starting at `offset` is declared.
+    pub fn resolve_document_link(
+        &self,
+        file: FileId,
+        offset: usize,
+    ) -> Cancellable<Option<NavigationTarget>> {
+        self.with_db(|db| document_links::resolve_document_link(db, file, offset))
+    }
+
+    /// The names in `visible` whose values a debugger stopped at
+    /// `stopped_at` shows: its frame's parameters and locals, up to the
+    /// line it's stopped on.
+    pub fn inline_values(
+        &self,
+        file: FileId,
+        visible: TextRange,
+        stopped_at: usize,
+    ) -> Cancellable<Vec<InlineValue>> {
+        self.with_db(|db| inline_values::inline_values(db, file, visible, stopped_at))
+    }
+
+    /// The `{ … }` the `}` just before `offset` closes.
+    pub fn closed_block(&self, file: FileId, offset: usize) -> Cancellable<Option<TextRange>> {
+        self.with_db(|db| on_type::closed_block(db, file, offset))
+    }
+
+    /// How a line just started at `offset` inside a block comment goes on.
+    pub fn comment_continuation(
+        &self,
+        file: FileId,
+        offset: usize,
+    ) -> Cancellable<Option<CommentContinuation>> {
+        self.with_db(|db| on_type::comment_continuation(db, file, offset))
+    }
+
     /// For each offset, the ranges "expand selection" grows through, from
     /// the innermost out.
     pub fn selection_ranges(
@@ -254,8 +314,33 @@ impl Analysis {
         &self,
         query: &str,
         limit: usize,
-    ) -> Cancellable<Vec<NavigationTarget>> {
-        self.with_db(|db| workspace_symbols::workspace_symbols(db, query, limit))
+        reading: LibraryReading,
+    ) -> Cancellable<Vec<FoundSymbol>> {
+        self.with_db(|db| workspace_symbols::workspace_symbols(db, query, limit, reading))
+    }
+
+    /// Every library's archives: each compiled one, and its sources.
+    pub fn library_archives(&self) -> Cancellable<Vec<std::path::PathBuf>> {
+        self.with_db(|db| hir::library_archives(db))
+    }
+
+    /// The text of the file `entry` of `archive` a library declaration is
+    /// shown from (a [`NavigationFile::Library`]'s).
+    pub fn library_entry_text(
+        &self,
+        archive: &std::path::Path,
+        entry: &str,
+    ) -> Cancellable<Option<std::sync::Arc<str>>> {
+        self.with_db(|db| hir::library_entry_text(db, archive, entry))
+    }
+
+    /// Where the library class `package.name` a query found unread is.
+    pub fn resolve_workspace_symbol(
+        &self,
+        package: &str,
+        name: &str,
+    ) -> Cancellable<Option<NavigationTarget>> {
+        self.with_db(|db| workspace_symbols::resolve_workspace_symbol(db, package, name))
     }
 
     /// What the name at `offset` is: its signature, documentation, place.

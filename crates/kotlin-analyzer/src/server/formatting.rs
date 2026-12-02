@@ -9,12 +9,14 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use lsp_server::{ErrorCode, Request, Response};
+use lsp_types::request::{Formatting, OnTypeFormatting, RangeFormatting, Request as _};
 use serde_json::Value;
 use vfs::LineIndex;
 
 use super::convert;
 use super::handlers::Snapshot;
 use crate::log::Event;
+use ide::Cancellable;
 
 /// How long a formatter may take: ktfmt's jar starts a JVM.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -160,6 +162,15 @@ pub(crate) struct FormatterSetup {
 }
 
 impl FormatterSetup {
+    /// Whether it runs as a `}` is typed: only a native formatter, ktrs —
+    /// ktfmt runs on a JVM (as a jar, or a script on the `PATH` starting
+    /// one), which takes a second or more to start on every brace.
+    fn formats_as_typed(&self) -> bool {
+        let native = self.formatter == Formatter::Ktrs;
+        let in_jar = matches!(self.program, Program::Jar(_));
+        native && !in_jar
+    }
+
     fn command(&self) -> Command {
         let mut command = match &self.program {
             Program::OnPath => Command::new(self.formatter.name()),
@@ -245,56 +256,230 @@ impl Failure {
     }
 }
 
+/// The formatting requests: a document, a range, several ranges (LSP
+/// 3.18), a character just typed.
+pub(super) const METHODS: [&str; 4] = [
+    Formatting::METHOD,
+    RangeFormatting::METHOD,
+    RANGES_FORMATTING,
+    OnTypeFormatting::METHOD,
+];
+
+/// LSP 3.18's, which `lsp_types` doesn't have.
+const RANGES_FORMATTING: &str = "textDocument/rangesFormatting";
+
+/// The characters that format as they're typed: a `}` formats the block
+/// it closes, a new line in a block comment gets its `*`.
+pub(super) const TYPED_FIRST: &str = "}";
+pub(super) const TYPED_MORE: &str = "\n";
+
+/// What a request asks to have formatted.
+enum Asked {
+    Document,
+    Ranges(Vec<lsp_types::Range>),
+    /// `character` was just typed; `position` is after it.
+    Typed {
+        position: lsp_types::Position,
+        character: String,
+    },
+}
+
+impl Asked {
+    fn of(request: Request) -> Result<Asked, String> {
+        let parse_error = |error: serde_json::Error| error.to_string();
+        match request.method.as_str() {
+            Formatting::METHOD => Ok(Asked::Document),
+            RangeFormatting::METHOD => {
+                let params: lsp_types::DocumentRangeFormattingParams =
+                    serde_json::from_value(request.params).map_err(parse_error)?;
+                Ok(Asked::Ranges(vec![params.range]))
+            }
+            RANGES_FORMATTING => {
+                #[derive(serde::Deserialize)]
+                struct RangesParams {
+                    ranges: Vec<lsp_types::Range>,
+                }
+                let params: RangesParams =
+                    serde_json::from_value(request.params).map_err(parse_error)?;
+                Ok(Asked::Ranges(params.ranges))
+            }
+            OnTypeFormatting::METHOD => {
+                let params: lsp_types::DocumentOnTypeFormattingParams =
+                    serde_json::from_value(request.params).map_err(parse_error)?;
+                Ok(Asked::Typed {
+                    position: params.text_document_position.position,
+                    character: params.ch,
+                })
+            }
+            other => Err(format!("unknown request {other}")),
+        }
+    }
+}
+
+/// What the text is to be formatted in.
+enum Scope {
+    Document,
+    /// Whole lines: from a line's start to its last line's end.
+    Lines(Vec<std::ops::Range<usize>>),
+}
+
+impl Scope {
+    fn name(&self) -> &'static str {
+        match self {
+            Scope::Document => "document",
+            Scope::Lines(_) => "lines",
+        }
+    }
+
+    /// The edits that turn `old` into `new` within the scope: one for the
+    /// document; for lines, each piece the formatter changed that touches
+    /// them.
+    fn replacements(&self, old: &str, new: &str) -> Vec<Replacement> {
+        match self {
+            Scope::Document => Replacement::between(old, new).into_iter().collect(),
+            Scope::Lines(lines) => Replacement::pieces(old, new)
+                .into_iter()
+                .filter(|piece| lines.iter().any(|lines| piece.touches(lines)))
+                .collect(),
+        }
+    }
+}
+
+/// How a formatting request is answered.
+enum Answer {
+    /// No edits: not a Kotlin file, formatting off, nothing to do here.
+    Nothing,
+    Edits(Vec<lsp_types::TextEdit>),
+    /// Why the formatter gave no text, for the user.
+    Failed(String),
+}
+
 pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
-    let id = request.id;
-    let Some(file) = snapshot.request_file else {
-        return Response::new_ok(id, Value::Null);
+    let id = request.id.clone();
+    let asked = match Asked::of(request) {
+        Ok(asked) => asked,
+        Err(error) => return Response::new_err(id, ErrorCode::InvalidParams as i32, error),
     };
-    let FormattingConfig::On(setup) = snapshot.formatting.as_ref() else {
-        return Response::new_ok(id, Value::Null);
+    match answer(&snapshot, asked) {
+        Ok(Answer::Nothing) => Response::new_ok(id, Value::Null),
+        Ok(Answer::Edits(edits)) => Response::new_ok(id, edits),
+        Ok(Answer::Failed(message)) => {
+            Response::new_err(id, ErrorCode::RequestFailed as i32, message)
+        }
+        Err(_cancelled) => Response::new_err(
+            id,
+            ErrorCode::ContentModified as i32,
+            "content modified".to_owned(),
+        ),
+    }
+}
+
+fn answer(snapshot: &Snapshot, asked: Asked) -> Cancellable<Answer> {
+    let Some(file) = snapshot.request_file else {
+        return Ok(Answer::Nothing);
     };
     let is_kotlin = snapshot
         .paths
         .get(file.index())
         .is_some_and(|path| is_kotlin(path));
     if !is_kotlin {
-        return Response::new_ok(id, Value::Null);
+        return Ok(Answer::Nothing);
     }
-    let text = match snapshot.analysis.file_text(file) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Response::new_ok(id, Value::Null),
-        Err(_cancelled) => {
-            return Response::new_err(
-                id,
-                ErrorCode::ContentModified as i32,
-                "content modified".to_owned(),
-            );
+    let Some(text) = snapshot.analysis.file_text(file)? else {
+        return Ok(Answer::Nothing);
+    };
+    match asked {
+        Asked::Document => Ok(format(snapshot, &text, &Scope::Document)),
+        Asked::Ranges(ranges) => {
+            let lines = ranges
+                .iter()
+                .map(|range| {
+                    let start = convert::offset(&text, range.start, snapshot.encoding);
+                    let end = convert::offset(&text, range.end, snapshot.encoding);
+                    whole_lines(&text, start..end.max(start))
+                })
+                .collect();
+            Ok(format(snapshot, &text, &Scope::Lines(lines)))
         }
+        Asked::Typed {
+            position,
+            character,
+        } => {
+            let offset = convert::offset(&text, position, snapshot.encoding);
+            typed(snapshot, file, &text, offset, &character)
+        }
+    }
+}
+
+/// What typing `character` just before `offset` formats.
+fn typed(
+    snapshot: &Snapshot,
+    file: vfs::FileId,
+    text: &str,
+    offset: usize,
+    character: &str,
+) -> Cancellable<Answer> {
+    if character == TYPED_MORE {
+        let Some(continuation) = snapshot.analysis.comment_continuation(file, offset)? else {
+            return Ok(Answer::Nothing);
+        };
+        let index = LineIndex::with_unit(text, snapshot.encoding);
+        let edit = lsp_types::TextEdit {
+            range: convert::range(&index, text, continuation.replaced),
+            new_text: continuation.text,
+        };
+        return Ok(Answer::Edits(vec![edit]));
+    }
+    let formats_as_typed = match snapshot.formatting.as_ref() {
+        FormattingConfig::On(setup) => setup.formats_as_typed(),
+        FormattingConfig::Off => false,
+    };
+    if character != TYPED_FIRST || !formats_as_typed {
+        return Ok(Answer::Nothing);
+    }
+    let Some(block) = snapshot.analysis.closed_block(file, offset)? else {
+        return Ok(Answer::Nothing);
+    };
+    let lines = whole_lines(text, block.start as usize..block.end as usize);
+    // Code being typed is often not whole yet: a formatter refusing it
+    // isn't worth telling.
+    match format(snapshot, text, &Scope::Lines(vec![lines])) {
+        Answer::Failed(_) => Ok(Answer::Nothing),
+        answer => Ok(answer),
+    }
+}
+
+/// The edits of `text` formatted by the configured formatter, within
+/// `scope`.
+fn format(snapshot: &Snapshot, text: &str, scope: &Scope) -> Answer {
+    let FormattingConfig::On(setup) = snapshot.formatting.as_ref() else {
+        return Answer::Nothing;
     };
     let started = Instant::now();
-    let formatted = run(setup.command(), &text, TIMEOUT);
+    let formatted = run(setup.command(), text, TIMEOUT);
     let event = Event::debug("formatted")
         .text("formatter", setup.formatter.name())
         .text("style", setup.style.name())
         .text("program", setup.program.kind())
+        .text("scope", scope.name())
         .duration("took", started.elapsed());
     match formatted {
         Ok(formatted) => {
-            let replacement = Replacement::between(&text, &formatted);
+            let replacements = scope.replacements(text, &formatted);
+            let replaced: usize = replacements
+                .iter()
+                .map(|replacement| replacement.range.len())
+                .sum();
             event
                 .text("outcome", "formatted")
-                .count(
-                    "replaced",
-                    replacement
-                        .as_ref()
-                        .map_or(0, |replacement| replacement.range.len()),
-                )
+                .count("replaced", replaced)
                 .emit();
-            let edits: Vec<lsp_types::TextEdit> = replacement
-                .into_iter()
-                .map(|replacement| replacement.edit(&text, snapshot.encoding))
+            let index = LineIndex::with_unit(text, snapshot.encoding);
+            let edits = replacements
+                .iter()
+                .map(|replacement| replacement.edit(&index, text))
                 .collect();
-            Response::new_ok(id, edits)
+            Answer::Edits(edits)
         }
         Err(failure) => {
             let mut event = event.text("outcome", failure.outcome());
@@ -306,9 +491,28 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
                 event = event.number("exit-code", i64::from(exit_code));
             }
             event.emit();
-            Response::new_err(id, ErrorCode::RequestFailed as i32, failure.message(setup))
+            Answer::Failed(failure.message(setup))
         }
     }
+}
+
+/// From the start of `range`'s first line to the end of its last (before
+/// its line break); a range ending at a line's start ends on the line
+/// before.
+fn whole_lines(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let start = text[..range.start]
+        .rfind('\n')
+        .map_or(0, |line_break| line_break + 1);
+    let ends_at_line_start = range.end > range.start && text[..range.end].ends_with('\n');
+    let last = if ends_at_line_start {
+        range.end - 1
+    } else {
+        range.end
+    };
+    let end = text[last..]
+        .find('\n')
+        .map_or(text.len(), |line_break| last + line_break);
+    start..end
 }
 
 fn is_kotlin(path: &Path) -> bool {
@@ -420,15 +624,136 @@ impl Replacement {
         })
     }
 
-    fn edit(&self, old: &str, unit: vfs::ColumnUnit) -> lsp_types::TextEdit {
-        let index = LineIndex::with_unit(old, unit);
+    /// Each piece of `old` that `new` changes, the first first: the lines
+    /// a line diff finds changed, each line on its own where as many lines
+    /// replace them (then only what changed within it), else together (a
+    /// formatter joined or split them).
+    fn pieces(old: &str, new: &str) -> Vec<Replacement> {
+        let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+        let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+        let mut codes = LineCodes::default();
+        let old_coded = codes.encode(&old_lines);
+        let new_coded = codes.encode(&new_lines);
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(old_lines.iter().scan(0, |end, line| {
+                *end += line.len();
+                Some(*end)
+            }))
+            .collect();
+        let mut pieces = Vec::new();
+        let mut changed = ChangedLines::default();
+        let (mut old_line, mut new_line) = (0, 0);
+        for chunk in dissimilar::diff(&old_coded, &new_coded) {
+            match chunk {
+                dissimilar::Chunk::Equal(equal) => {
+                    pieces.extend(changed.take_pieces(&old_lines, &new_lines, &line_starts));
+                    let count = equal.chars().count();
+                    old_line += count;
+                    new_line += count;
+                    changed = ChangedLines::at(old_line, new_line);
+                }
+                dissimilar::Chunk::Delete(deleted) => {
+                    old_line += deleted.chars().count();
+                    changed.old.end = old_line;
+                }
+                dissimilar::Chunk::Insert(inserted) => {
+                    new_line += inserted.chars().count();
+                    changed.new.end = new_line;
+                }
+            }
+        }
+        pieces.extend(changed.take_pieces(&old_lines, &new_lines, &line_starts));
+        pieces
+    }
+
+    /// Whether the piece changes `lines` (their last line break counted
+    /// in), or inserts within them.
+    fn touches(&self, lines: &std::ops::Range<usize>) -> bool {
+        let inserts_within = self.range.is_empty()
+            && lines.start <= self.range.start
+            && self.range.start <= lines.end;
+        let overlaps = self.range.start <= lines.end && lines.start < self.range.end;
+        inserts_within || overlaps
+    }
+
+    fn edit(&self, index: &LineIndex, old: &str) -> lsp_types::TextEdit {
         lsp_types::TextEdit {
             range: lsp_types::Range::new(
-                convert::position(&index, old, self.range.start),
-                convert::position(&index, old, self.range.end),
+                convert::position(index, old, self.range.start),
+                convert::position(index, old, self.range.end),
             ),
             new_text: self.text.clone(),
         }
+    }
+}
+
+/// Lines as characters, one per distinct line, for a line diff with a
+/// character diff.
+#[derive(Default)]
+struct LineCodes<'text> {
+    codes: rustc_hash::FxHashMap<&'text str, char>,
+}
+
+impl<'text> LineCodes<'text> {
+    fn encode(&mut self, lines: &[&'text str]) -> String {
+        lines
+            .iter()
+            .map(|line| {
+                let next = self.codes.len() as u32;
+                *self.codes.entry(line).or_insert_with(|| {
+                    // Past the surrogates: every code is a `char`.
+                    char::from_u32(0x1_0000 + next).unwrap_or(char::REPLACEMENT_CHARACTER)
+                })
+            })
+            .collect()
+    }
+}
+
+/// The old lines a line diff found replaced by the new ones.
+#[derive(Default)]
+struct ChangedLines {
+    old: std::ops::Range<usize>,
+    new: std::ops::Range<usize>,
+}
+
+impl ChangedLines {
+    fn at(old_line: usize, new_line: usize) -> ChangedLines {
+        ChangedLines {
+            old: old_line..old_line,
+            new: new_line..new_line,
+        }
+    }
+
+    /// The pieces replacing these lines; none when nothing changed.
+    fn take_pieces(
+        &mut self,
+        old_lines: &[&str],
+        new_lines: &[&str],
+        line_starts: &[usize],
+    ) -> Vec<Replacement> {
+        let changed = std::mem::take(self);
+        let old_count = changed.old.len();
+        let one_for_one = old_count == changed.new.len();
+        if one_for_one {
+            return changed
+                .old
+                .zip(changed.new)
+                .filter_map(|(old_line, new_line)| {
+                    let within = Replacement::between(old_lines[old_line], new_lines[new_line])?;
+                    let start = line_starts[old_line];
+                    Some(Replacement {
+                        range: start + within.range.start..start + within.range.end,
+                        text: within.text,
+                    })
+                })
+                .collect();
+        }
+        let start = line_starts[changed.old.start];
+        let end = line_starts[changed.old.end];
+        vec![Replacement {
+            range: start..end,
+            text: new_lines[changed.new].concat(),
+        }]
     }
 }
 
@@ -462,13 +787,95 @@ mod tests {
         let replacement = Replacement::between(old, new).unwrap();
         assert_eq!(apply(old, &replacement), new);
         assert_eq!(replacement.text, "è");
-        let utf16 = replacement.edit(old, vfs::ColumnUnit::Utf16);
+        let utf16 = replacement.edit(&LineIndex::with_unit(old, vfs::ColumnUnit::Utf16), old);
         assert_eq!(utf16.range.start, lsp_types::Position::new(0, 10));
-        let utf8 = replacement.edit(old, vfs::ColumnUnit::Utf8);
+        let utf8 = replacement.edit(&LineIndex::with_unit(old, vfs::ColumnUnit::Utf8), old);
         assert_eq!(utf8.range.start, lsp_types::Position::new(0, 12));
         // Repeated text: the common start and end don't overlap.
         let repeated = Replacement::between("aaa", "aaaa").unwrap();
         assert_eq!(apply("aaa", &repeated), "aaaa");
+    }
+
+    #[test]
+    fn a_range_gets_the_pieces_formatting_changed_on_its_lines_only() {
+        let old = "fun main() {\nval first=1\nval second=2\nval third=3\n}\n";
+        let new = "fun main() {\n    val first = 1\n    val second = 2\n    val third = 3\n}\n";
+        let second_line = |text: &str| {
+            let start = text.find("val second").unwrap();
+            whole_lines(text, start..start)
+        };
+        let lines = second_line(old);
+        assert_eq!(&old[lines.clone()], "val second=2");
+        let edited = Scope::Lines(vec![lines]).replacements(old, new);
+        let mut text = old.to_owned();
+        for replacement in edited.iter().rev() {
+            text.replace_range(replacement.range.clone(), &replacement.text);
+        }
+        assert_eq!(
+            text,
+            "fun main() {\nval first=1\n    val second = 2\nval third=3\n}\n"
+        );
+        // Every piece, applied, is the formatted text.
+        let mut text = old.to_owned();
+        for piece in Replacement::pieces(old, new).iter().rev() {
+            text.replace_range(piece.range.clone(), &piece.text);
+        }
+        assert_eq!(text, new);
+        assert_eq!(Scope::Document.replacements(old, old), Vec::new());
+        // Lines joined: they're replaced together.
+        let joined = Replacement::pieces("call(\n  x\n)\nnext\n", "call(x)\nnext\n");
+        assert_eq!(
+            joined,
+            vec![Replacement {
+                range: 0..12,
+                text: "call(x)\n".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn only_a_native_formatter_runs_as_a_brace_is_typed() {
+        let setup = |formatter: Formatter, program: Program| FormatterSetup {
+            formatter,
+            style: Style::Kotlinlang,
+            program,
+        };
+        assert!(setup(Formatter::Ktrs, Program::OnPath).formats_as_typed());
+        assert!(setup(Formatter::Ktrs, Program::Executable("ktrs".into())).formats_as_typed());
+        assert!(!setup(Formatter::Ktfmt, Program::OnPath).formats_as_typed());
+        assert!(!setup(Formatter::Ktfmt, Program::Jar("ktfmt.jar".into())).formats_as_typed());
+    }
+
+    #[test]
+    fn a_selection_formats_the_whole_lines_it_touches() {
+        let text = "one\ntwo\nthree\n";
+        let two = text.find("two").unwrap();
+        // Inside a line, from a line's start to the next's, across lines.
+        assert_eq!(&text[whole_lines(text, two + 1..two + 2)], "two");
+        assert_eq!(&text[whole_lines(text, two..two + 4)], "two");
+        assert_eq!(&text[whole_lines(text, 1..two + 1)], "one\ntwo");
+        assert_eq!(&text[whole_lines(text, text.len()..text.len())], "");
+        let lines = whole_lines(text, two..two);
+        let inserted_at_start = Replacement {
+            range: lines.start..lines.start,
+            text: "    ".to_owned(),
+        };
+        let next_line_changed = Replacement {
+            range: lines.end + 1..lines.end + 2,
+            text: "T".to_owned(),
+        };
+        let line_break_removed = Replacement {
+            range: lines.end..lines.end + 1,
+            text: String::new(),
+        };
+        let previous_line_changed = Replacement {
+            range: 0..two,
+            text: "ONE\n".to_owned(),
+        };
+        assert!(inserted_at_start.touches(&lines));
+        assert!(line_break_removed.touches(&lines));
+        assert!(!next_line_changed.touches(&lines));
+        assert!(!previous_line_changed.touches(&lines));
     }
 
     #[test]
