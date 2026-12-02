@@ -102,7 +102,8 @@ impl Client {
     /// A client of a workspace of several folders.
     fn start_in_folders(folders: &[&Path]) -> Client {
         let (server, connection) = Connection::memory();
-        let thread = std::thread::spawn(move || super::run_on(&server));
+        let java = java_on_path_only(folders[0]);
+        let thread = std::thread::spawn(move || super::run_on_with_java(&server, java));
         let mut client = Client {
             connection,
             server: Some(thread),
