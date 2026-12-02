@@ -7,6 +7,8 @@
 //! - the Zed and VS Code extensions pin the same formatter releases (see
 //!   [`check_formatter_pins`]);
 //! - `unsafe` only where [`UNSAFE_ALLOWED`] says (see [`check_unsafe`]);
+//! - code that only some systems run only where [`PORTABILITY`] says (see
+//!   [`check_portability`]: the rules are AGENTS.md's, Platforms);
 //! - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, and
 //!   clippy and the profiling tests of the `memory-profile` build;
 //! - the editors' Gradle tasks: `editors/gradle/test_gradle_task.py`.
@@ -77,6 +79,67 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
 /// the profiling build's allocator.
 const UNSAFE_ALLOWED: &[&str] = &["crates/kotlin-analyzer/src/memory_profile/allocator.rs"];
 
+/// What production code (not tests) may use only in some files, so that it
+/// runs on macOS, Linux and Windows alike: the text, why, and the files
+/// (from the workspace root) that may.
+const PORTABILITY: &[(&str, &str, &[&str])] = &[
+    (
+        "std::os::unix",
+        "a Unix-only API: give it a module with the other systems' way",
+        &[
+            "crates/kotlin-analyzer/src/agent/socket.rs",
+            "crates/kotlin-analyzer/src/log/key.rs",
+            "crates/kotlin-analyzer/src/server/jdk_download.rs",
+        ],
+    ),
+    (
+        "std::os::windows",
+        "a Windows-only API: give it a module with the other systems' way",
+        &[],
+    ),
+    (
+        "\"HOME\"",
+        "a home or cache directory: `project_model::user_directories`",
+        &["crates/project-model/src/user_directories.rs"],
+    ),
+    (
+        "\"XDG_CACHE_HOME\"",
+        "a home or cache directory: `project_model::user_directories`",
+        &["crates/project-model/src/user_directories.rs"],
+    ),
+    (
+        "\"USERPROFILE\"",
+        "a home or cache directory: `project_model::user_directories`",
+        &["crates/project-model/src/user_directories.rs"],
+    ),
+    (
+        "\"LOCALAPPDATA\"",
+        "a home or cache directory: `project_model::user_directories`",
+        &["crates/project-model/src/user_directories.rs"],
+    ),
+    (
+        "\"file://",
+        "a `file:` URI: `server::convert::{uri_of, path_of}` (drives, shares)",
+        &["crates/kotlin-analyzer/src/server/convert.rs"],
+    ),
+    (
+        ".canonicalize()",
+        "a canonical path: `server::convert::canonical` (no `\\\\?\\` prefix)",
+        &["crates/kotlin-analyzer/src/server/convert.rs"],
+    ),
+    (
+        "\"/dev/null\"",
+        "Unix's null device: Windows' is `NUL`",
+        &["crates/kotlin-analyzer/src/server/jdk_download.rs"],
+    ),
+    ("\"/bin/sh\"", "a POSIX shell, which Windows lacks", &[]),
+    (
+        "Command::new(\"tar\")",
+        "`tar`, which on Windows may be Git's (no zip, no `C:` paths)",
+        &["crates/kotlin-analyzer/src/server/jdk_download.rs"],
+    ),
+];
+
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     match task.as_deref() {
@@ -102,6 +165,9 @@ fn run_check() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let ExitCode::FAILURE = report(check_unsafe(&root)) {
+        return ExitCode::FAILURE;
+    }
+    if let ExitCode::FAILURE = report(check_portability(&root)) {
         return ExitCode::FAILURE;
     }
     let steps: [&[&str]; 6] = [
@@ -246,6 +312,78 @@ fn check_unsafe(root: &Path) -> Vec<String> {
         }
     }
     violations
+}
+
+/// Every place production code under `crates/*/src` uses what
+/// [`PORTABILITY`] keeps to some files, outside them; and every path
+/// built from a literal holding `/` (`join("lib/ct.sym")`): its text would
+/// mix separators on Windows — join part by part.
+fn check_portability(root: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    for path in rust_files(&root.join("crates")) {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let in_tests = relative.contains("/tests/") || relative.ends_with("/tests.rs");
+        if in_tests {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let production = text.split("\n#[cfg(test)]").next().unwrap_or_default();
+        for (line_number, line) in production.lines().enumerate() {
+            let place = format!("{relative}:{}", line_number + 1);
+            for (pattern, why, allowed) in PORTABILITY {
+                let is_allowed = allowed.contains(&relative.as_str());
+                if line.contains(pattern) && !is_allowed {
+                    violations.push(format!("{place}: {pattern} — {why}"));
+                }
+            }
+            if let Some(literal) = joined_literal_with_slash(line) {
+                violations.push(format!(
+                    "{place}: join(\"{literal}\") — a path from a literal with `/`: join part by part"
+                ));
+            }
+        }
+    }
+    violations
+}
+
+/// The literal of a `.join("…")` on the line that holds a `/` — but `"/"`
+/// itself, which joins strings (archive entries, packages), not paths.
+fn joined_literal_with_slash(line: &str) -> Option<&str> {
+    let mut rest = line;
+    while let Some(start) = rest.find(".join(\"") {
+        let after = &rest[start + ".join(\"".len()..];
+        let literal = &after[..after.find('"')?];
+        if literal.contains('/') && literal != "/" {
+            return Some(literal);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// The `.rs` files under `directory`, at any depth.
+fn rust_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut directories = vec![directory.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// Where an editor integration states its version: the file, and the text
@@ -510,6 +648,34 @@ version = \"0.3.1\"
                 "crates/x/src/lib.rs allows `unsafe_code`; only {UNSAFE_ALLOWED:?} may"
             )]
         );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn the_workspace_runs_alike_on_every_system() {
+        assert_eq!(check_portability(&workspace_root()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn code_some_systems_run_is_found_outside_its_files_and_tests_may_use_it() {
+        let scratch =
+            std::env::temp_dir().join(format!("xtask-portability-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch.join("crates/x/src")).unwrap();
+        std::fs::write(
+            scratch.join("crates/x/src/lib.rs"),
+            "use std::os::unix::fs::PermissionsExt;\n\
+             fn home() { std::env::var_os(\"HOME\"); }\n\
+             fn jdk(home: &Path) { home.join(\"lib/ct.sym\"); [\"a\", \"b\"].join(\"/\"); }\n\
+             #[cfg(test)]\n\
+             mod tests { fn shell() { Command::new(\"/bin/sh\"); } }\n",
+        )
+        .unwrap();
+        let violations = check_portability(&scratch);
+        assert_eq!(violations.len(), 3, "{violations:#?}");
+        assert!(violations[0].starts_with("crates/x/src/lib.rs:1: std::os::unix"));
+        assert!(violations[1].starts_with("crates/x/src/lib.rs:2: \"HOME\""));
+        assert!(violations[2].starts_with("crates/x/src/lib.rs:3: join(\"lib/ct.sym\")"));
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

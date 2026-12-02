@@ -151,7 +151,7 @@ pub(crate) fn default_socket_directory() -> Option<PathBuf> {
 /// through a symlink is the same root). Its name is a stable hash of the
 /// path: the same in every build of the server.
 pub(crate) fn socket_path(directory: &Path, root: &Path) -> PathBuf {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = crate::server::convert::canonical(root).unwrap_or_else(|| root.to_path_buf());
     directory.join(format!(
         "{:016x}.sock",
         fnv1a(root.to_string_lossy().as_bytes())

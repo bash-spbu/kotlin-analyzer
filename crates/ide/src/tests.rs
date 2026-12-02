@@ -1213,7 +1213,7 @@ fn definition_into_a_library_without_sources_opens_its_declarations_rendered() {
 
 /// The newest `kotlin-stdlib` JAR in the Gradle cache.
 fn newest_cached_stdlib() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let root = std::path::Path::new(&home)
         .join(".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib");
     let mut jars: Vec<std::path::PathBuf> = std::fs::read_dir(root)

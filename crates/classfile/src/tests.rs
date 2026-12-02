@@ -11,7 +11,7 @@ use crate::{
 
 /// The newest cached compiled JAR of `group:artifact`.
 fn cached_jar(group: &str, artifact: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let root = Path::new(&home)
         .join(".gradle/caches/modules-2/files-2.1")
         .join(group)

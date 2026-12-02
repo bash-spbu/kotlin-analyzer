@@ -107,6 +107,41 @@ with the behaviour you change.
   to be extracted.
 - **Comments explain Kotlin,** such as why a rule exists, not what the next
   line does.
+- **macOS, Linux and Windows alike.** `cargo xtask check` enforces what it
+  can (`PORTABILITY` in `xtask`); the windows workflow runs every test on
+  Windows. Check a build for it here with
+  `cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets`.
+  - Paths are `Path`s: join them part by part (`home.join("lib").join("ct.sym")`,
+    never `join("lib/ct.sym")`), and compare them as paths, not as text.
+    Text with `/` is for what has `/` on every system: archive entries,
+    JVM class names, URLs, globs.
+  - A `file:` URI goes through `server::convert::{uri_of, path_of}`, a
+    canonical path through `convert::canonical`: drives (`C:`, which
+    clients spell either case), shares and the `\\?\` prefix are theirs.
+  - The user's directories come from `project_model::user_directories`
+    (`HOME`/`XDG_CACHE_HOME`; on Windows `USERPROFILE`/`LOCALAPPDATA`),
+    never from the environment directly.
+  - A program found on disk is checked by its file name there
+    (`jdk::JAVA_EXECUTABLE`, `gradle::WRAPPER`: `java.exe`,
+    `gradlew.bat`); one run by name may stay bare (`Command::new("java")`).
+    Don't run what Windows lacks or may have in another form (`sh`, `tar`,
+    `gzip`, `/dev/null`): do it in-process (zip, flate2, sha2), or give
+    Windows its own way.
+  - An OS-only API (`std::os::unix`: sockets, permissions) lives in one
+    module that gives every system its way (`agent::socket`); permissions
+    a system lacks are no-ops there, not missing code.
+  - Text may end lines with `\r\n`: positions never fall between `\r` and
+    `\n` (`vfs::LineIndex`).
+  - What people or agents read (paths in answers, logged source locations)
+    is spelled with `/` everywhere (`agent::protocol::shown_path`).
+  - Tests: build paths from parts or compare them as paths; take nothing
+    from the machine's environment (`JAVA_HOME`, `HOME`) that a test can be
+    given; mark a test that needs a POSIX shell `#[cfg(unix)]`, saying why.
+  - Editors: a program is `name.exe` on Windows, Python is `python` there
+    (`python3` elsewhere), file modes don't exist, and paths go through the
+    language's path functions (`path.join`, `vim.fs.joinpath`, `pathlib`);
+    `editors/gradle/gradle_task.py` takes the system as a parameter where it
+    differs, so its tests cover each.
 - **Write code from the Kotlin specification and `docs/spec/`.** Don't copy
   it from other language servers or IDE plugins; their licences differ.
   Code carried over from earlier work is listed in `PROVENANCE.md`.

@@ -34,3 +34,21 @@ jobs:
       - name: Test
         # Every failure in one run, not just the first test target's.
         run: cargo test --locked --workspace --quiet --no-fail-fast
+      # editors/install-server.ps1 under Windows PowerShell 5.1, the one
+      # every Windows has: the built server as a local release's asset.
+      - name: Release the built server locally
+        shell: bash
+        run: |
+          release="$RUNNER_TEMP/release/latest"
+          asset=kotlin-analyzer-x86_64-pc-windows-msvc.gz
+          mkdir -p "$release"
+          gzip -c target/debug/kotlin-analyzer.exe > "$release/$asset"
+          (cd "$release" && sha256sum "$asset" > "$asset.sha256")
+      - name: The installer installs it
+        shell: powershell
+        run: |
+          $release = (Join-Path $env:RUNNER_TEMP "release") -replace '\\', '/'
+          $env:KOTLIN_ANALYZER_DOWNLOADS = "file:///$release"
+          $directory = Join-Path $env:RUNNER_TEMP "installed"
+          & ./editors/install-server.ps1 -Directory $directory
+          & (Join-Path $directory "kotlin-analyzer.exe") --version

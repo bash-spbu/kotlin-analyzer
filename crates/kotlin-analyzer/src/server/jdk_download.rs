@@ -842,12 +842,22 @@ fn curl() -> Command {
     command
 }
 
+/// Where output nobody reads goes, on Windows or elsewhere.
+fn null_device(windows: bool) -> &'static str {
+    if windows { "NUL" } else { "/dev/null" }
+}
+
 /// Where `url` redirects to (its `Location`), not followed.
 fn redirect_of(url: &str) -> Result<String, Failure> {
     let output = Command::new("curl")
         .args(["--fail", "--silent", "--show-error", "--proto", "=https"])
         .args(["--connect-timeout", "30", "--max-time", "60"])
-        .args(["--output", "/dev/null", "--write-out", "%{redirect_url}"])
+        .args([
+            "--output",
+            null_device(cfg!(windows)),
+            "--write-out",
+            "%{redirect_url}",
+        ])
         .arg(url)
         .stdin(Stdio::null())
         .output()
@@ -1124,6 +1134,12 @@ mod tests {
             github_release_asset("https://example.com/a/b/releases/download/t/n"),
             None
         );
+    }
+
+    #[test]
+    fn output_nobody_reads_goes_to_the_systems_null_device() {
+        assert_eq!(null_device(true), "NUL");
+        assert_eq!(null_device(false), "/dev/null");
     }
 
     #[test]

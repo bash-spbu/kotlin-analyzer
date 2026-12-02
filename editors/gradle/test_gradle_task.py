@@ -583,6 +583,30 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual(gradle_task.java_name("win32"), "java.exe")
         self.assertEqual(gradle_task.java_name("darwin"), "java")
 
+    def test_home_and_cache_are_the_servers_there(self) -> None:
+        import gradle_task
+
+        windows = {
+            "USERPROFILE": r"C:\Users\me",
+            "LOCALAPPDATA": r"C:\Users\me\AppData\Local",
+            "HOME": "/c/Users/me",
+        }
+        self.assertEqual(gradle_task.home_directory(windows, "win32"), Path(r"C:\Users\me"))
+        self.assertEqual(
+            gradle_task.cache_directory(windows, "win32"),
+            Path(r"C:\Users\me\AppData\Local") / "kotlin-analyzer",
+        )
+        profile_only = {"USERPROFILE": r"C:\Users\me"}
+        self.assertEqual(
+            gradle_task.cache_directory(profile_only, "win32"),
+            Path(r"C:\Users\me") / "AppData" / "Local" / "kotlin-analyzer",
+        )
+        unix = {"HOME": "/home/me", "XDG_CACHE_HOME": "/var/cache/me", "USERPROFILE": "x"}
+        self.assertEqual(gradle_task.home_directory(unix, "linux"), Path("/home/me"))
+        self.assertEqual(
+            gradle_task.cache_directory(unix, "linux"), Path("/var/cache/me") / "kotlin-analyzer"
+        )
+
     def test_a_page_opens_with_start_there(self) -> None:
         import gradle_task
 

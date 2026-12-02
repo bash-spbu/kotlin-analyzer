@@ -273,8 +273,11 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-/// The exported model's location under a workspace root.
-pub const PROJECT_JSON: &str = ".kotlin-analyzer/project.json";
+/// The exported model's location under the workspace root `root`:
+/// `.kotlin-analyzer/project.json`.
+pub fn project_json_in(root: &Path) -> PathBuf {
+    root.join(".kotlin-analyzer").join("project.json")
+}
 
 impl ProjectModel {
     /// The Gradle export when there is one (or `project_json` overrides
@@ -282,7 +285,7 @@ impl ProjectModel {
     pub fn load(root: &Path, project_json: Option<&Path>) -> Result<ProjectModel, LoadError> {
         let exported = project_json
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| root.join(PROJECT_JSON));
+            .unwrap_or_else(|| project_json_in(root));
         if exported.is_file() {
             let text = std::fs::read_to_string(&exported).map_err(LoadError::Unreadable)?;
             return project_json::parse(root, &text);
@@ -517,5 +520,18 @@ mod combine_tests {
                 .map(|package| package.to_string()),
             Some("b".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod project_json_tests {
+    #[test]
+    fn the_exported_model_is_under_the_roots_own_directory() {
+        let root = std::path::Path::new("work");
+        assert_eq!(
+            super::project_json_in(root),
+            root.join(".kotlin-analyzer").join("project.json")
+        );
+        assert!(super::project_json_in(root).ends_with(".kotlin-analyzer/project.json"));
     }
 }

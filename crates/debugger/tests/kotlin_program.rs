@@ -159,7 +159,7 @@ fn compiled() -> Option<&'static Compiled> {
     static COMPILED: OnceLock<Option<Compiled>> = OnceLock::new();
     COMPILED
         .get_or_init(|| {
-            let home = std::env::var_os("HOME")?;
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
             let cache = std::env::var_os("GRADLE_USER_HOME")
                 .map_or_else(|| PathBuf::from(&home).join(".gradle"), PathBuf::from)
                 .join("caches/modules-2/files-2.1");

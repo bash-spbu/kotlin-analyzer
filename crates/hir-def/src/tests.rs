@@ -572,7 +572,7 @@ fn cached_jar_with_sources(
     group: &str,
     artifact: &str,
 ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let root = std::path::Path::new(&home)
         .join(".gradle/caches/modules-2/files-2.1")
         .join(group)
@@ -601,7 +601,7 @@ fn cached_jar_with_sources(
 
 /// The newest cached compiled JAR of `group:artifact` in the Gradle cache.
 fn cached_jar(group: &str, artifact: &str) -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let root = std::path::Path::new(&home)
         .join(".gradle/caches/modules-2/files-2.1")
         .join(group)

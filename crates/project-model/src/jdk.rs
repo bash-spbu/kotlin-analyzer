@@ -85,9 +85,11 @@ impl JavaEnvironment {
             java: PathBuf::from("/usr/bin/java"),
             installed_jdks: [Some(PathBuf::from("/Library/Java/JavaVirtualMachines"))]
                 .into_iter()
-                .chain([home
-                    .as_ref()
-                    .map(|home| home.join("Library/Java/JavaVirtualMachines"))])
+                .chain([home.as_ref().map(|home| {
+                    home.join("Library")
+                        .join("Java")
+                        .join("JavaVirtualMachines")
+                })])
                 .flatten()
                 .collect(),
         });

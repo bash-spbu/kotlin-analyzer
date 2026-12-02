@@ -8,7 +8,7 @@
 
 mod agent;
 mod code_lens;
-mod convert;
+pub(crate) mod convert;
 mod editing;
 mod formatting;
 mod gradle_export;
@@ -783,7 +783,7 @@ impl GlobalState {
     fn model_source(&self, has_model_file: bool) -> &'static str {
         if self.project_json.is_some() {
             "given-project-json"
-        } else if self.root.join(".kotlin-analyzer/project.json").is_file() {
+        } else if project_model::project_json_in(&self.root).is_file() {
             "workspace-project-json"
         } else if has_model_file {
             "exported-gradle-model"
@@ -807,7 +807,7 @@ impl GlobalState {
         if primary && self.project_json.is_some() {
             return self.project_json.clone();
         }
-        if folder.join(".kotlin-analyzer/project.json").is_file() {
+        if project_model::project_json_in(folder).is_file() {
             return None;
         }
         gradle_export::cached_model(folder).filter(|cached| cached.is_file())
@@ -826,7 +826,7 @@ impl GlobalState {
             .iter()
             .filter(|folder| {
                 let given = (**folder == self.root && self.project_json.is_some())
-                    || folder.join(".kotlin-analyzer/project.json").is_file();
+                    || project_model::project_json_in(folder).is_file();
                 !given && gradle_export::is_gradle_build(folder)
             })
             .filter_map(|folder| Some((folder.clone(), gradle_export::cached_model(folder)?)))
@@ -1673,7 +1673,7 @@ impl GlobalState {
         let a_folders_model = self
             .folders
             .iter()
-            .any(|folder| path == folder.join(".kotlin-analyzer/project.json"));
+            .any(|folder| path == project_model::project_json_in(folder));
         a_folders_model || self.project_json.as_deref() == Some(path)
     }
 

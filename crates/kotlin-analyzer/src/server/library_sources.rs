@@ -10,15 +10,34 @@ pub fn cache_directory() -> Option<PathBuf> {
 }
 
 /// The file holding `entry` of `archive`, written once; `None` when it
-/// can't be written.
+/// can't be written, or `entry` would leave the archive's directory.
 pub fn materialize(archive: &Path, entry: &str, text: &str) -> Option<PathBuf> {
-    let path = directory_of(&cache_directory()?, archive).join(entry);
+    let path = entry_path(&directory_of(&cache_directory()?, archive), entry)?;
     let current = std::fs::read_to_string(&path).ok();
     if current.as_deref() != Some(text) {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, text).ok()?;
     }
     Some(path)
+}
+
+/// Where the archive entry `entry` (`okhttp3/Request.kt`: an archive writes
+/// `/` on every system) is written under `directory`, built part by part —
+/// `None` for an entry that would leave it (`..`, an absolute path), which
+/// an archive may name.
+fn entry_path(directory: &Path, entry: &str) -> Option<PathBuf> {
+    let mut path = directory.to_path_buf();
+    for part in entry.split(['/', '\\']) {
+        let leaves = part == ".." || part.contains(':');
+        if leaves {
+            return None;
+        }
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        path.push(part);
+    }
+    (path != directory).then_some(path)
 }
 
 /// Where `archive`'s entries are written under the cache directory
@@ -64,6 +83,40 @@ fn notice_under(library_sources: &Path, path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_is_written_inside_its_archives_directory_or_not_at_all() {
+        let directory = std::env::temp_dir()
+            .join("library-sources")
+            .join("okhttp-0123");
+        assert_eq!(
+            entry_path(&directory, "okhttp3/internal/Request.kt"),
+            Some(
+                directory
+                    .join("okhttp3")
+                    .join("internal")
+                    .join("Request.kt")
+            )
+        );
+        assert_eq!(
+            entry_path(&directory, "./okhttp3//Request.kt"),
+            Some(directory.join("okhttp3").join("Request.kt"))
+        );
+        for leaving in [
+            "../elsewhere/Request.kt",
+            "okhttp3/../../Request.kt",
+            r"okhttp3\..\..\Request.kt",
+            "C:/Windows/Request.kt",
+            "",
+        ] {
+            assert_eq!(entry_path(&directory, leaving), None, "{leaving:?}");
+        }
+        // An absolute entry stays inside: its leading `/` is no root here.
+        assert_eq!(
+            entry_path(&directory, "/okhttp3/Request.kt"),
+            Some(directory.join("okhttp3").join("Request.kt"))
+        );
+    }
 
     #[test]
     fn a_rendered_files_notice_is_its_first_line_and_other_files_have_none() {

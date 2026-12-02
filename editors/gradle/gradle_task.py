@@ -68,6 +68,16 @@ def wrapper_name(system: str = sys.platform) -> str:
     return "gradlew.bat" if system == "win32" else "gradlew"
 
 
+def home_directory(environment: dict[str, str], system: str = sys.platform) -> Optional[Path]:
+    """The user's home, as the server finds it: on Windows the profile
+    (USERPROFILE), whatever HOME a Unix-like shell there sets."""
+    names = ("USERPROFILE", "HOME") if system == "win32" else ("HOME",)
+    for name in names:
+        if environment.get(name):
+            return Path(environment[name])
+    return None
+
+
 def java_name(system: str = sys.platform) -> str:
     """The Java launcher's file name in a JDK's bin and on the PATH."""
     return "java.exe" if system == "win32" else "java"
@@ -236,9 +246,10 @@ def feature_release(home: Path) -> int:
 def with_java(environment: dict[str, str]) -> dict[str, str]:
     """`environment`, with JAVA_HOME set to the newest JDK in ~/.jdks when
     it runs no Java otherwise."""
-    if runs_java(environment) or not environment.get("HOME"):
+    home = home_directory(environment)
+    if runs_java(environment) or home is None:
         return environment
-    jdks = Path(environment["HOME"]) / ".jdks"
+    jdks = home / ".jdks"
     homes = [jdk_home_in(entry) for entry in jdks.iterdir()] if jdks.is_dir() else []
     found = [home for home in homes if home is not None]
     if not found:
@@ -294,9 +305,14 @@ def checked_options(written: str) -> str:
     return options
 
 
-def cache_directory(environment: dict[str, str]) -> Path:
-    home = environment.get("HOME") or str(Path.home())
-    base = environment.get("XDG_CACHE_HOME") or str(Path(home) / ".cache")
+def cache_directory(environment: dict[str, str], system: str = sys.platform) -> Path:
+    """The server's cache directory: under XDG_CACHE_HOME, else ~/.cache;
+    on Windows under LOCALAPPDATA, else the profile's AppData\\Local."""
+    home = home_directory(environment, system) or Path.home()
+    if system == "win32":
+        base = environment.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+    else:
+        base = environment.get("XDG_CACHE_HOME") or str(home / ".cache")
     return Path(base) / "kotlin-analyzer"
 
 
@@ -596,12 +612,19 @@ def profile(build: Build, arguments: list[str], title: str, ask: Callable[[str],
         # Ctrl-C stops Gradle (and the JVM it runs, which writes its
         # recording); this script goes on to the flame graphs.
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # Gradle gets Ctrl-C back (POSIX only: Windows starts no process
+        # with a function run first, and delivers it to the console's all).
+        restore_interrupt = (
+            {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)}
+            if os.name == "posix"
+            else {}
+        )
         try:
             gradle = subprocess.run(
                 [build.gradle, *command],
                 cwd=build.root,
                 env=environment,
-                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                **restore_interrupt,
             )
         finally:
             signal.signal(signal.SIGINT, previous)

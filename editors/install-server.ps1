@@ -12,6 +12,10 @@ param(
     [string] $Directory = (Join-Path $env:LOCALAPPDATA "Programs\kotlin-analyzer")
 )
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1: GitHub needs TLS 1.2, which it doesn't offer by
+# default; and its progress bar makes a download many times slower.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = "SilentlyContinue"
 
 $repositoryDownloads = "https://github.com/bash-spbu/kotlin-analyzer/releases"
 $asset = "kotlin-analyzer-x86_64-pc-windows-msvc.gz"

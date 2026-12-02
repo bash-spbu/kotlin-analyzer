@@ -216,7 +216,7 @@ fn jdk_library(
         .as_ref()
         .map(|jdk| jdk.home.clone())
         .or_else(|| java.runtime()?.home().map(Path::to_path_buf))?;
-    let symbols = home.join("lib/ct.sym");
+    let symbols = home.join("lib").join("ct.sym");
     if !symbols.is_file() {
         return None;
     }
@@ -226,7 +226,7 @@ fn jdk_library(
         None => (java_version(&home)?, hir::JdkRelease::RunningJdk),
     };
     let letter = hir::release_letter(release)?;
-    let source_archive = home.join("lib/src.zip");
+    let source_archive = home.join("lib").join("src.zip");
     Some(hir::LibrarySource {
         archive: symbols,
         kind: hir::ArchiveKind::JdkSymbols {
@@ -473,7 +473,7 @@ mod tests {
             ..no_jdk()
         };
         let jdk = jdk_library(&model, &with_home).expect("the environment's JDK");
-        assert_eq!(jdk.archive, home.join("lib/ct.sym"));
+        assert_eq!(jdk.archive, home.join("lib").join("ct.sym"));
         assert_eq!(
             jdk_library(&model, &no_jdk()),
             None,
