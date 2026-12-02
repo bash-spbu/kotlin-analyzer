@@ -890,6 +890,100 @@ fun use(account: Account) {
 }
 
 #[test]
+fn a_call_no_member_fits_may_be_an_imports_or_a_librarys() {
+    // Kotlin goes on past a member that doesn't take the arguments, to the
+    // imports and the libraries: `clearMocks(first, second)` inside a
+    // `clearMocks()` member calls MockK's. When the import doesn't resolve,
+    // or the libraries aren't all known (a model guessed from the directory
+    // layout, while the build's is exported), the call isn't judged. A
+    // member call nothing else could take, or an import that resolves to
+    // a function that doesn't fit either, still is.
+    check_diagnostics(
+        r#"
+//- /app/a/Helpers.kt
+package a
+fun reset(first: Any) {}
+//- /app/b/Use.kt
+package b
+
+import io.mockk.clearMocks
+import a.reset
+
+class Cleaner(val first: Any, val second: Any) {
+    fun clearMocks() {
+        clearMocks(first, second)
+    }
+    fun reset() {
+        reset(first, second)
+    }
+    fun close() {
+        close(first)
+    }
+}
+"#,
+        crate::DiagnosticsConfig::default(),
+        expect![[r#"
+            [argument-mismatch] 11: None of the 2 `reset` overloads takes these arguments
+            [argument-mismatch] 14: No `close` takes these arguments"#]],
+    );
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/c/Partial.kt module=:partial classpath=partial
+package c
+class Cleaner(val first: Any) {
+    fun clearMocks() {
+        clearMocks(first, first)
+    }
+}
+"#,
+    );
+    let file = fixture.file("/app/c/Partial.kt");
+    let diagnostics = analysis(&fixture)
+        .diagnostics(file, &crate::DiagnosticsConfig::default())
+        .unwrap();
+    assert_eq!(diagnostics, Vec::new());
+}
+
+#[test]
+fn what_an_unknown_function_asserts_may_have_cast() {
+    // Without the standard library (a model guessed from the directory
+    // layout) `check` resolves to nothing: its contract may smart-cast
+    // `converter`, so returning it isn't judged. A function that resolves
+    // and has no contract casts nothing, and nothing asserted casts nothing.
+    check_fixture_diagnostics(
+        Fixture::parse(
+            r#"
+//- /app/b/Use.kt
+package b
+
+interface Converter
+class FixedSize : Converter
+
+fun verified(condition: Boolean) {}
+
+fun checked(converter: Converter): FixedSize {
+    check(converter is FixedSize) { "fixed size only" }
+    return converter
+}
+
+fun verifiedOnly(converter: Converter): FixedSize {
+    verified(converter is FixedSize)
+    return converter
+}
+
+fun unchecked(converter: Converter): FixedSize {
+    return converter
+}
+"#,
+        ),
+        crate::DiagnosticsConfig::default(),
+        expect![[r#"
+            [return-type-mismatch] 15: Return type mismatch: expected `FixedSize`, actual `Converter`
+            [return-type-mismatch] 19: Return type mismatch: expected `FixedSize`, actual `Converter`"#]],
+    );
+}
+
+#[test]
 fn null_checks_on_values_that_cannot_be_null() {
     check_diagnostics(
         r#"

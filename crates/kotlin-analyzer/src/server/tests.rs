@@ -374,8 +374,10 @@ fn loads_publishes_diagnostics_and_reloads_new_and_deleted_files() {
 fn an_edit_rechecks_other_open_files_and_exit_without_shutdown_fails() {
     let root = workspace("recheck");
     let sources = root.join("src/main/kotlin/app");
-    let maker_text = "package app\nclass Box\nfun make(box: Box) {}\n";
-    let user_text = "package app\nfun use() = make(Box())\n";
+    // A model guessed from the directory layout knows no libraries: the
+    // check rerun has to judge workspace declarations alone.
+    let maker_text = "package app\nenum class Color { RED }\n";
+    let user_text = "package app\nfun use(color: Color) = when (color) { Color.RED -> 1 }\n";
     std::fs::write(sources.join("Maker.kt"), maker_text).unwrap();
     std::fs::write(sources.join("User.kt"), user_text).unwrap();
     let mut client = Client::start(&root);
@@ -391,11 +393,14 @@ fn an_edit_rechecks_other_open_files_and_exit_without_shutdown_fails() {
         "textDocument/didChange",
         json!({
             "textDocument": { "uri": uri(&maker), "version": 2 },
-            "contentChanges": [{ "text": "package app\nclass Box\nfun make() {}\n" }],
+            "contentChanges": [{ "text": "package app\nenum class Color { RED, GREEN }\n" }],
         }),
     );
     let messages = client.diagnostics_of(&user);
-    assert_eq!(messages, vec!["No `make` takes these arguments"]);
+    assert_eq!(
+        messages,
+        vec!["`when` must be exhaustive: add the missing `Color.GREEN` or an `else` branch"]
+    );
 
     assert_eq!(client.exit(), super::Ending::WithoutShutdown);
     std::fs::remove_dir_all(&root).unwrap();

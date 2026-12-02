@@ -29,7 +29,7 @@ pub use hir_def::library::{
 pub use hir_def::library_tree_store::archive_directory as library_tree_directory;
 pub use hir_def::resolver::{
     DEFAULT_IMPORT_PACKAGES, PLATFORM_DEFAULT_IMPORT_PACKAGES, Resolution, default_imports_visible,
-    is_classifier, resolve_import_path, resolve_qualified, resolve_type_path,
+    imported_scope_known, is_classifier, resolve_import_path, resolve_qualified, resolve_type_path,
     resolve_type_path_in_declaration, sees_android_sdk, top_level_levels,
 };
 pub use hir_def::{

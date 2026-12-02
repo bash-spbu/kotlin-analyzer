@@ -1109,7 +1109,8 @@ impl<'db> Inferrer<'db> {
         let no_shape_fits = !progress.arguments_typed;
         self.type_remaining(arguments);
         let lookup_certain = self.lookup_certainty(call.name, site) == Certainty::Certain
-            && self.declaring_classes_written_whole(&progress.seen);
+            && self.declaring_classes_written_whole(&progress.seen)
+            && self.imported_names_known(call.name);
         let only_candidate = progress.seen.len() == 1;
         if let (true, Some((candidate, parameter_of))) = (only_candidate, &progress.rejected)
             && lookup_certain

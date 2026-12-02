@@ -267,6 +267,16 @@ impl<'db> Inferrer<'db> {
         })
     }
 
+    /// Whether every level `name` could still come from beyond the ones
+    /// searched is known: Kotlin goes on to the imports and libraries when
+    /// no candidate found so far takes a call's arguments, so a call no
+    /// candidate fits is a fact only when they're all known — no import of
+    /// the name is broken, no library is missing.
+    pub(super) fn imported_names_known(&self, name: Name) -> bool {
+        hir_def::resolver::imported_scope_known(self.db, self.file)
+            && !hir_def::resolver::import_of_name_unresolved(self.db, self.file, name)
+    }
+
     /// The top-level declarations named `name` this file sees, by level.
     pub(super) fn top_level(&mut self, name: Name) -> std::sync::Arc<[Vec<ItemLocation>]> {
         top_level_levels(self.db, self.file, name)

@@ -625,7 +625,7 @@ fn mentions_parameter_of(ty: &Ty, owner: ItemLocation) -> bool {
 }
 
 /// The member name of `receiver.name`.
-fn last_name(navigation: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+pub(super) fn last_name(navigation: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let suffix = named_children(navigation).last()?;
     named_children(suffix).find(|child| child.kind() == "simple_identifier")
 }

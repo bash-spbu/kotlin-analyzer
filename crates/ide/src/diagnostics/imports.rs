@@ -114,20 +114,10 @@ fn missing_names(
     file: SourceFile,
     parse: &Parse,
 ) -> Vec<(TextRange, Name, Wanted)> {
-    if !hir::default_imports_visible(db, file) || !hir::classpath_complete(db, file) {
+    if !hir::imported_scope_known(db, file) {
         return Vec::new();
     }
     let tree = hir::file_item_tree(db, file);
-    let star_import_unresolved = tree.imports.iter().any(|import| {
-        import.target == hir::ImportTarget::Everything
-            && matches!(
-                hir::resolve_import_path(db, file, &import.path),
-                Resolution::Unresolved
-            )
-    });
-    if star_import_unresolved {
-        return Vec::new();
-    }
     let imported: FxHashSet<Name> = tree
         .imports
         .iter()

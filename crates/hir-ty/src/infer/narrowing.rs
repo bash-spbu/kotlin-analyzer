@@ -341,6 +341,7 @@ impl Inferrer<'_> {
     /// `requireNotNull(x)` or `require(x is T)`.
     pub(super) fn narrow_after_contract(&mut self, value: SyntaxNode<'_>) -> CallEnd {
         let Some(called) = self.called_contract(value) else {
+            self.unsure_after_unknown_call(value);
             return CallEnd::Returns;
         };
         let narrowings = self.contract_narrowings(&called, |returns| returns == Returns::Normally);
@@ -361,6 +362,40 @@ impl Inferrer<'_> {
             CallEnd::Never
         } else {
             CallEnd::Returns
+        }
+    }
+
+    /// After a call nothing resolves — `check(x is T)` while the standard
+    /// library isn't known — what its arguments assert may hold or not:
+    /// the function may have a contract. Their subjects' types aren't
+    /// judged from here on.
+    fn unsure_after_unknown_call(&mut self, call: SyntaxNode<'_>) {
+        if call.kind() != "call_expression" {
+            return;
+        }
+        let mut parts = named_children(call);
+        let (Some(callee), Some(suffix)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        let name = match callee.kind() {
+            "simple_identifier" => Some(callee),
+            "navigation_expression" => super::type_operations::last_name(callee),
+            _ => None,
+        };
+        let resolved = name.is_some_and(|name| self.recorded_at(name).is_some());
+        if resolved {
+            return;
+        }
+        let arguments = named_children(suffix)
+            .filter(|child| child.kind() == "value_arguments")
+            .flat_map(named_children)
+            .filter_map(|argument| named_children(argument).last());
+        let asserted: Vec<Narrowed> = arguments
+            .flat_map(|argument| self.asserted(argument))
+            .map(|(subject, _)| subject)
+            .collect();
+        for subject in asserted {
+            self.make_unsure(subject);
         }
     }
 

@@ -132,6 +132,9 @@ missing library's contract would have narrowed a local. Silent:
     yet); the left side of `?:`;
   - a local whose type is neither written nor that of such a value
     (`val charset = a ?: b`: a common supertype isn't followed);
+  - a local or stable property after a call nothing resolves asserted
+    something of it (`check(converter is FixedSize)` while the standard
+    library isn't known): the function may have a contract that casts it;
   - a name both a local (visible or not) and a receiver's member have —
     which one wins varies with nesting (an object expression in an
     initializer sees the constructor's parameter); a constructor's `val`
@@ -250,7 +253,14 @@ import names, or any name in a file with an unresolved star import, is never
 reported as missing — the import is what's broken. Nor is any name when the
 file can't see the packages default imports come from (`kotlin`,
 `java.lang`): a model guessed from the directory layout knows no libraries,
-and `Result` may be `kotlin.Result`. In a file built with the Android SDK,
+and `Result` may be `kotlin.Result`. The same goes for a call no
+candidate found takes (`argument-mismatch`): Kotlin goes on past the ones
+that don't fit — a member `clearMocks()` — to the imports and libraries
+(MockK's `clearMocks(first, second)`), so it isn't reported when an import
+of its name doesn't resolve, a star import doesn't, the default imports'
+packages aren't visible, or the classpath is only partly resolved (a model
+guessed from the directory layout while the build's is exported). In a
+file built with the Android SDK,
 `R`, `BuildConfig` and `Manifest` aren't reported either: the Android Gradle
 plugin generates them in the module's namespace before compiling. A file with syntax errors gets only
 `syntax` diagnostics.

@@ -8,7 +8,7 @@ use base_db::{SourceDatabase, SourceFile};
 use intern::{Name, Path};
 use rustc_hash::FxHashMap;
 
-use crate::def_map::{package_exists, visible_top_level};
+use crate::def_map::{classpath_complete, package_exists, visible_top_level};
 use crate::item_tree::{ImportTarget, ItemId, Modifiers, Signature, TypeRef};
 use crate::{ItemContainer, ItemLocation, file_item_source_map, file_item_tree, item_tree};
 
@@ -53,6 +53,31 @@ pub fn default_imports_visible(db: &dyn SourceDatabase, from: SourceFile) -> boo
     ["kotlin", "java.lang"]
         .iter()
         .all(|package| package_exists(db, from, &Path::parse(package)))
+}
+
+/// Whether what `from` sees beyond its own sources is known whole: its
+/// classpath was resolved completely, the default imports' packages are
+/// visible, and every star import resolves. Otherwise any name may come
+/// from what's missing, so nothing found for one is a fact.
+pub fn imported_scope_known(db: &dyn SourceDatabase, from: SourceFile) -> bool {
+    if !classpath_complete(db, from) || !default_imports_visible(db, from) {
+        return false;
+    }
+    file_item_tree(db, from)
+        .imports
+        .iter()
+        .filter(|import| import.target == ImportTarget::Everything)
+        .all(|import| resolve_import_path(db, from, &import.path) != Resolution::Unresolved)
+}
+
+/// Whether `from` imports `name` explicitly from somewhere nothing
+/// resolves: the import is what's broken, and what it names is unknown.
+pub fn import_of_name_unresolved(db: &dyn SourceDatabase, from: SourceFile, name: Name) -> bool {
+    file_item_tree(db, from)
+        .imports
+        .iter()
+        .filter(|import| import.visible_name() == Some(name))
+        .any(|import| resolve_import_path(db, from, &import.path) == Resolution::Unresolved)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
