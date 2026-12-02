@@ -32,4 +32,5 @@ jobs:
       - name: Smoke test
         run: target/debug/kotlin-analyzer.exe --version
       - name: Test
-        run: cargo test --locked --workspace --quiet
+        # Every failure in one run, not just the first test target's.
+        run: cargo test --locked --workspace --quiet --no-fail-fast

@@ -38,7 +38,7 @@ fn line_of(text: &str) -> u64 {
 fn compiled() -> Option<(PathBuf, PathBuf)> {
     let root = std::env::temp_dir().join(format!("kotlin-analyzer-dap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let sources = root.join("src/demo");
+    let sources = root.join("src").join("demo");
     std::fs::create_dir_all(&sources).unwrap();
     let file = sources.join("Main.java");
     std::fs::write(&file, PROGRAM).unwrap();
