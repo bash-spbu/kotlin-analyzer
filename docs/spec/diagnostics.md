@@ -236,8 +236,16 @@ marker's message when it has one. Silent:
 A lookup's miss is a fact only when everything it searched was modelled:
 no implicit receiver of unknown type around, no lambda whose function type
 is unknown (it may have a receiver), every class in the receivers'
-hierarchies resolves all its supertypes, the file isn't a script, and the
-name isn't one compiler plugins generate (`serializer`). A name an explicit
+hierarchies resolves all its supertypes and is written whole, the file
+isn't a script, and the name isn't one compiler plugins generate
+(`serializer`). A Java class with a Lombok annotation on it or on its own
+members (`@Data`, `@Getter`, `@Builder`, … — imported from `lombok`, by
+`lombok.*`, or written `@lombok.X`) isn't written whole: Lombok adds
+constructors, accessors and a nested builder while javac runs, and Kotlin
+compiled against the class (from another module, or with the
+`kotlin-lombok` plugin) sees them. A call of its constructors or members,
+or a name looked up after it, is then never reported (`argument-mismatch`,
+`unresolved-reference`); its nested classes named directly are still judged. A name an explicit
 import names, or any name in a file with an unresolved star import, is never
 reported as missing — the import is what's broken. Nor is any name when the
 file can't see the packages default imports come from (`kotlin`,

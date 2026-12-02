@@ -610,7 +610,7 @@ impl Inferrer<'_> {
             self.record(name_node, Reference::Declaration(class), entries.clone());
             return Typed::Value(entries);
         }
-        Typed::Value(self.record_unresolved(name_node, NameSite::Static))
+        Typed::Value(self.record_unresolved(name_node, NameSite::Static(class)))
     }
 
     /// `entries` inside an enum (or its companion) means the enum's.

@@ -825,6 +825,71 @@ fun broken( {
 }
 
 #[test]
+fn calls_into_java_classes_lombok_adds_members_to_are_not_judged() {
+    // Lombok writes constructors, accessors and builders while javac runs:
+    // Kotlin compiled against them (another module, or the kotlin-lombok
+    // plugin) sees members the Java source doesn't, and `@Builder` adds a
+    // nested class too. The classes without a Lombok annotation — `Plain`,
+    // with a same-named `Data` from elsewhere, and the nested class of an
+    // annotated one, named by its import — are still judged.
+    check_diagnostics(
+        r#"
+//- /app/a/Person.java
+package a;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+@Builder
+@AllArgsConstructor
+public class Person {
+    private String name;
+    public static class Address { }
+}
+//- /app/a/Account.java
+package a;
+import lombok.*;
+public class Account {
+    @Getter private String owner;
+}
+//- /app/a/Order.java
+package a;
+@lombok.RequiredArgsConstructor
+public class Order { private final long id; }
+//- /app/a/Plain.java
+package a;
+import org.example.Data;
+@Data
+public class Plain { private String name; }
+//- /app/b/Use.kt
+package b
+
+import a.Account
+import a.Order
+import a.Person
+import a.Person.Address
+import a.Plain
+
+fun use(account: Account) {
+    Person("Ann")
+    Person.builder()
+    account.getOwner()
+    Order(1L)
+    Plain("Bob")
+    Address("Main Street")
+    Person.Address("Main Street")
+    account.close()
+}
+"#,
+        crate::DiagnosticsConfig {
+            experimental: true,
+            ..crate::DiagnosticsConfig::default()
+        },
+        expect![[r#"
+            [argument-mismatch] 14: No `Plain` takes these arguments
+            [argument-mismatch] 15: No `Address` takes these arguments"#]],
+    );
+}
+
+#[test]
 fn null_checks_on_values_that_cannot_be_null() {
     check_diagnostics(
         r#"

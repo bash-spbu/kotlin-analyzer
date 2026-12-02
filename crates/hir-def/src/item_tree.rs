@@ -301,6 +301,10 @@ impl Modifiers {
     /// A class implementing a supertype `by` a delegate (`: Foo by foo`):
     /// the delegate implements its members. Not a modifier Kotlin writes.
     pub const DELEGATES: Modifiers = Modifiers(1 << 23);
+    /// A Java class an annotation processor adds members to — Lombok's
+    /// `@Data`, `@Getter`, `@Builder`, … on it or on its members: what's
+    /// written isn't all it has. Not a modifier any language writes.
+    pub const ADDED_MEMBERS: Modifiers = Modifiers(1 << 24);
 
     const NAMES: [(Modifiers, &'static str); 20] = [
         (Modifiers::DATA, "data"),

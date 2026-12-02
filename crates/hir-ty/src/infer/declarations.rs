@@ -3,7 +3,7 @@
 
 use base_db::{SourceDatabase, SourceFile};
 use hir_def::ItemLocation;
-use hir_def::item_tree::ItemKind;
+use hir_def::item_tree::{ItemKind, Modifiers};
 use hir_def::resolver::top_level_levels;
 use intern::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -251,6 +251,22 @@ impl<'db> Inferrer<'db> {
             .kind
     }
 
+    /// Whether the classes declaring `candidates` (a class standing for its
+    /// constructors, or a member) are written whole: a constructor or
+    /// method Lombok adds isn't among the ones written. (What a supertype
+    /// that doesn't resolve may declare is the receivers' question.)
+    pub(super) fn declaring_classes_written_whole(&self, candidates: &[ItemLocation]) -> bool {
+        candidates.iter().all(|candidate| {
+            let tree = hir_def::item_tree(self.db, candidate.container);
+            let item = tree.item(candidate.item);
+            let declaring_class = match item.kind {
+                ItemKind::Class(_) => Some(item),
+                _ => item.parent.map(|parent| tree.item(parent)),
+            };
+            declaring_class.is_none_or(|class| !class.modifiers.contains(Modifiers::ADDED_MEMBERS))
+        })
+    }
+
     /// The top-level declarations named `name` this file sees, by level.
     pub(super) fn top_level(&mut self, name: Name) -> std::sync::Arc<[Vec<ItemLocation>]> {
         top_level_levels(self.db, self.file, name)
@@ -417,7 +433,8 @@ impl<'db> Inferrer<'db> {
             .all(|(index, _)| self.is_fully_known(&self.receiver_type(index)));
         let site_known = match site {
             NameSite::Member(receiver) => self.is_fully_known(receiver),
-            NameSite::Scope | NameSite::Static | NameSite::Package => true,
+            NameSite::Static(class) => self.types.hierarchy_complete(*class),
+            NameSite::Scope | NameSite::Package => true,
         };
         if receivers_known && site_known {
             Certainty::Certain

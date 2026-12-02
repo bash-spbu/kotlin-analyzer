@@ -136,8 +136,8 @@ pub enum NameSite {
     /// After `receiver.`: among the members and extensions of its type.
     Member(Ty),
     /// After a class name (`Money.ZERO`): statics, nested classes, the
-    /// companion.
-    Static,
+    /// companion of the class.
+    Static(ItemLocation),
     /// After a package (`java.time.Instant`).
     Package,
 }

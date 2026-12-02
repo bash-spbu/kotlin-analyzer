@@ -226,8 +226,9 @@ impl<'db> Types<'db> {
         all.into_iter().skip(1).collect()
     }
 
-    /// Whether every supertype written in `class`'s hierarchy resolves —
-    /// only then are its members all known.
+    /// Whether every class in `class`'s hierarchy is modelled whole — its
+    /// supertypes all resolve, and no annotation processor adds members to
+    /// it (Lombok) — only then are its members all known.
     pub fn hierarchy_complete(&self, class: ItemLocation) -> bool {
         if let Some(known) = self.complete_hierarchies.borrow().get(&class) {
             return *known;
@@ -240,7 +241,11 @@ impl<'db> Types<'db> {
         );
         let complete = classes.iter().all(|class| {
             let tree = item_tree(self.db, class.container);
-            let Signature::Class { supertypes, .. } = &tree.item(class.item).signature else {
+            let item = tree.item(class.item);
+            if item.modifiers.contains(Modifiers::ADDED_MEMBERS) {
+                return false;
+            }
+            let Signature::Class { supertypes, .. } = &item.signature else {
                 return true;
             };
             supertypes

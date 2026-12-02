@@ -14,6 +14,7 @@ pub(crate) fn lower_java(parse: &Parse) -> (ItemTree, ItemSourceMap) {
     let mut lowering = Lowering {
         parse,
         builder: ItemTreeBuilder::default(),
+        lombok: LombokNames::default(),
     };
     let root = parse.root();
     let mut package = Path::default();
@@ -28,7 +29,13 @@ pub(crate) fn lower_java(parse: &Parse) -> (ItemTree, ItemSourceMap) {
                     package = Path::parse(lowering.text(name));
                 }
             }
-            "import_declaration" => imports.extend(lowering.import(node)),
+            "import_declaration" => {
+                let import = lowering.import(node);
+                if let Some((import, _)) = &import {
+                    lowering.lombok.note(import);
+                }
+                imports.extend(import);
+            }
             _ => top_level.extend(lowering.type_declaration(node, None, false)),
         }
     }
@@ -40,6 +47,47 @@ pub(crate) fn lower_java(parse: &Parse) -> (ItemTree, ItemSourceMap) {
 struct Lowering<'parse> {
     parse: &'parse Parse,
     builder: ItemTreeBuilder,
+    /// Which annotations the file's imports make Lombok's. Java puts every
+    /// import before the first type, so they're all known by then.
+    lombok: LombokNames,
+}
+
+/// The Lombok annotations a file names by their simple names: the ones it
+/// imports, or any when it imports a Lombok package whole.
+#[derive(Default)]
+struct LombokNames {
+    imported: Vec<Name>,
+    whole_package: bool,
+}
+
+impl LombokNames {
+    fn note(&mut self, import: &Import) {
+        let segments = import.path.segments();
+        let from_lombok = segments
+            .first()
+            .is_some_and(|first| first.as_str() == "lombok");
+        if !from_lombok {
+            return;
+        }
+        match import.target {
+            ImportTarget::Everything => self.whole_package = true,
+            ImportTarget::Single { .. } => self.imported.extend(segments.last().cloned()),
+        }
+    }
+
+    /// Whether an annotation spelled `name` (`Getter`, `lombok.Getter`)
+    /// is Lombok's.
+    fn names(&self, name: &str) -> bool {
+        if let Some(qualified) = name.strip_prefix("lombok.") {
+            return !qualified.is_empty();
+        }
+        let simple = !name.contains('.');
+        let imported = self
+            .imported
+            .iter()
+            .any(|imported| imported.as_str() == name);
+        simple && (imported || self.whole_package)
+    }
 }
 
 impl<'parse> Lowering<'parse> {
@@ -146,7 +194,11 @@ impl<'parse> Lowering<'parse> {
             .flatten()
             .map(|parameters| self.parameters(parameters));
         let type_parameters = self.type_parameters(node.child_by_field_name("type_parameters"));
-        let modifiers = self.modifiers(node, in_interface);
+        let (visibility, mut kept) = self.modifiers(node, in_interface);
+        if self.lombok_adds_members(node) {
+            kept.insert(Modifiers::ADDED_MEMBERS);
+        }
+        let modifiers = (visibility, kept);
         let index = self.push(
             self.name(name_node),
             ItemKind::Class(kind),
@@ -384,6 +436,37 @@ impl<'parse> Lowering<'parse> {
         (visibility, kept)
     }
 
+    /// Whether Lombok adds members to the class `declaration`: one of its
+    /// annotations is Lombok's, or one of its own members' (a field's
+    /// `@Getter`, a constructor's `@Builder`). A nested class answers for
+    /// itself.
+    fn lombok_adds_members(&self, declaration: SyntaxNode<'_>) -> bool {
+        let members = declaration
+            .child_by_field_name("body")
+            .into_iter()
+            .flat_map(|body| {
+                named_children(body).flat_map(|member| match member.kind() {
+                    "enum_body_declarations" => named_children(member).collect(),
+                    _ => vec![member],
+                })
+            })
+            .filter(|member| !is_type_declaration(*member));
+        std::iter::once(declaration)
+            .chain(members)
+            .any(|annotated| self.has_lombok_annotation(annotated))
+    }
+
+    fn has_lombok_annotation(&self, declaration: SyntaxNode<'_>) -> bool {
+        let Some(modifiers) = named_children(declaration).find(|child| child.kind() == "modifiers")
+        else {
+            return false;
+        };
+        named_children(modifiers)
+            .filter(|word| matches!(word.kind(), "marker_annotation" | "annotation"))
+            .filter_map(|annotation| annotation.child_by_field_name("name"))
+            .any(|name| self.lombok.names(self.text(name)))
+    }
+
     fn is_deprecation(&self, annotation: SyntaxNode<'_>) -> bool {
         self.text(annotation)
             .trim_start_matches('@')
@@ -476,4 +559,15 @@ impl<'parse> Lowering<'parse> {
             type_ref: self.interned_type(bound),
         }
     }
+}
+
+fn is_type_declaration(node: SyntaxNode<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "class_declaration"
+            | "record_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "annotation_type_declaration"
+    )
 }

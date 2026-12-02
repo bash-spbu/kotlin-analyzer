@@ -1108,7 +1108,8 @@ impl<'db> Inferrer<'db> {
     ) -> Ty {
         let no_shape_fits = !progress.arguments_typed;
         self.type_remaining(arguments);
-        let lookup_certain = self.lookup_certainty(call.name, site) == Certainty::Certain;
+        let lookup_certain = self.lookup_certainty(call.name, site) == Certainty::Certain
+            && self.declaring_classes_written_whole(&progress.seen);
         let only_candidate = progress.seen.len() == 1;
         if let (true, Some((candidate, parameter_of))) = (only_candidate, &progress.rejected)
             && lookup_certain
@@ -2100,7 +2101,7 @@ pub(super) fn erase(ty: &Ty, parameters: &[TypeParameterId]) -> Ty {
 fn name_site(receiver: &Typed) -> NameSite {
     match receiver {
         Typed::Value(receiver_type) => NameSite::Member(receiver_type.clone()),
-        Typed::Class(_) => NameSite::Static,
+        Typed::Class(class) => NameSite::Static(*class),
         Typed::Package(_) => NameSite::Package,
     }
 }
