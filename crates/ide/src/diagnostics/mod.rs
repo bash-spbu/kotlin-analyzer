@@ -7,7 +7,7 @@ pub(crate) mod imports;
 pub(crate) mod package;
 mod suppression;
 
-use hir::{FileId, RootDatabase, SourceDatabase};
+use hir::{FileId, FileRole, RootDatabase, RootOrigin, SourceDatabase};
 use syntax::{Language, TextRange};
 
 /// A check, by the name settings and the CLI use.
@@ -298,6 +298,30 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// What is reported in a file, by where it belongs: only the project's
+/// own sources are judged in full. A library's file or generated code
+/// isn't the user's to fix; a file outside every source root has no
+/// classpath to be judged against, but is still read as Kotlin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reported {
+    Everything,
+    SyntaxOnly,
+    Nothing,
+}
+
+impl Reported {
+    fn in_file(role: FileRole) -> Reported {
+        match role {
+            FileRole::InSourceSet(root) => match root.origin {
+                RootOrigin::Written => Reported::Everything,
+                RootOrigin::Generated => Reported::Nothing,
+            },
+            FileRole::Library => Reported::Nothing,
+            FileRole::Outside => Reported::SyntaxOnly,
+        }
+    }
+}
+
 pub(crate) fn diagnostics(
     db: &RootDatabase,
     file: FileId,
@@ -306,6 +330,10 @@ pub(crate) fn diagnostics(
     let Some(source) = db.source_file(file) else {
         return Vec::new();
     };
+    let reported = Reported::in_file(source.role(db));
+    if reported == Reported::Nothing {
+        return Vec::new();
+    }
     let parse = hir::parse(db, source);
     let mut found = Vec::new();
     if config.runs(Check::Syntax) {
@@ -319,7 +347,8 @@ pub(crate) fn diagnostics(
     }
     // A file that doesn't parse cleanly would make every other check guess.
     // Before the workspace loads, only syntax is asked for.
-    let semantic = source.language(db) == Language::Kotlin
+    let semantic = reported == Reported::Everything
+        && source.language(db) == Language::Kotlin
         && parse.errors().is_empty()
         && config.runs_more_than_syntax();
     if semantic {

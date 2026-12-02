@@ -17,7 +17,7 @@ mod handlers;
 mod hierarchy;
 mod invalidate;
 mod jdk_download;
-mod library_sources;
+pub(crate) mod library_sources;
 mod progress;
 mod pull_diagnostics;
 mod semantic_tokens;

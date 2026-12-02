@@ -387,9 +387,19 @@ fn file_change(
         file,
         text,
         language: Language::of_path(path)?,
-        source_set: model.source_set_of(path),
+        role: role_of(model, path),
         directory_package: model.directory_package(path),
     })
+}
+
+/// Where `path` belongs: under a source root of `model`, among the library
+/// files navigation writes, or outside both.
+fn role_of(model: &ProjectModel, path: &Path) -> hir::FileRole {
+    match model.source_root_of(path) {
+        Some(root) => hir::FileRole::InSourceSet(root),
+        None if crate::server::library_sources::is_library_file(path) => hir::FileRole::Library,
+        None => hir::FileRole::Outside,
+    }
 }
 
 #[cfg(test)]

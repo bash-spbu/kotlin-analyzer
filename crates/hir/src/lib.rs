@@ -2,9 +2,10 @@
 //! declaration is and where — one API in front of `hir-def` and `hir-ty`, so features never depend on how the layers below are split.
 
 pub use base_db::{
-    ArchiveKind, ArchiveStamp, CompilerOptions, FileChange, FileId, IndexedLibrary, IndexedPackage,
-    JdkRelease, KotlinVersion, Language, LibraryIndex, LibrarySource, ProjectModel, RootDatabase,
-    SourceDatabase, SourceFile, SourceSetId, WarningLevel, parse, salsa,
+    ArchiveKind, ArchiveStamp, CompilerOptions, FileChange, FileId, FileRole, IndexedLibrary,
+    IndexedPackage, JdkRelease, KotlinVersion, Language, LibraryIndex, LibrarySource, ProjectModel,
+    RootDatabase, RootOrigin, SourceDatabase, SourceFile, SourceRoot, SourceSetId, WarningLevel,
+    parse, salsa,
 };
 pub use hir_def::decompiled::MissingSources;
 pub use hir_def::def_map::{

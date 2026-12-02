@@ -40,7 +40,34 @@ pub struct Module {
     /// The Gradle project path, `:payments:api` (`:` for the root project).
     pub gradle_path: String,
     pub directory: PathBuf,
+    /// Where the build writes its output (`build/` unless the build moves
+    /// it): a source directory under it is generated.
+    pub build_directory: PathBuf,
     pub source_sets: Vec<SourceSetId>,
+}
+
+impl Module {
+    /// The build directory a module in `directory` has by default.
+    pub fn default_build_directory(directory: &Path) -> PathBuf {
+        directory.join("build")
+    }
+}
+
+/// The source root a file is under.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SourceRoot {
+    pub source_set: SourceSetId,
+    pub origin: RootOrigin,
+}
+
+/// Who writes a source root's files.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RootOrigin {
+    /// People: the project's own sources.
+    Written,
+    /// The build (OpenAPI, protobuf, KSP, kapt output under the module's
+    /// build directory): nothing in it is fixed by hand.
+    Generated,
 }
 
 /// What a source set is for — which decides what may see it.
@@ -252,9 +279,9 @@ pub struct ProjectModel {
     pub modules: Vec<Module>,
     pub source_sets: Vec<SourceSet>,
     pub jdk: Option<Jdk>,
-    /// Source directory → its source set, for finding a file's source set
-    /// by walking up its ancestors.
-    directory_index: FxHashMap<PathBuf, SourceSetId>,
+    /// Source directory → its root, for finding a file's source set by
+    /// walking up its ancestors.
+    directory_index: FxHashMap<PathBuf, SourceRoot>,
 }
 
 /// Why `project.json` couldn't be used.
@@ -310,11 +337,24 @@ impl ProjectModel {
     ) -> ProjectModel {
         let mut directory_index = FxHashMap::default();
         for source_set in &source_sets {
+            let build_directory = modules
+                .get(source_set.module.0 as usize)
+                .map(|module| module.build_directory.as_path());
             for directory in &source_set.directories {
+                let generated = build_directory
+                    .is_some_and(|build_directory| directory.starts_with(build_directory));
+                let origin = if generated {
+                    RootOrigin::Generated
+                } else {
+                    RootOrigin::Written
+                };
                 // The first source set to list a directory keeps it.
                 directory_index
                     .entry(directory.clone())
-                    .or_insert(source_set.id);
+                    .or_insert(SourceRoot {
+                        source_set: source_set.id,
+                        origin,
+                    });
             }
         }
         ProjectModel {
@@ -382,6 +422,11 @@ impl ProjectModel {
 
     /// The source set whose directory contains `path` most closely.
     pub fn source_set_of(&self, path: &Path) -> Option<SourceSetId> {
+        self.source_root_of(path).map(|root| root.source_set)
+    }
+
+    /// The source root `path` is under, and who writes it.
+    pub fn source_root_of(&self, path: &Path) -> Option<SourceRoot> {
         path.ancestors()
             .skip(1)
             .find_map(|ancestor| self.directory_index.get(ancestor).copied())
@@ -488,6 +533,7 @@ mod combine_tests {
             vec![Module {
                 gradle_path: format!(":{name}"),
                 directory: PathBuf::from(root),
+                build_directory: Module::default_build_directory(Path::new(root)),
                 source_sets: vec![SourceSetId(0), SourceSetId(1)],
             }],
             vec![

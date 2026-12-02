@@ -28,6 +28,8 @@ struct JdkEntry {
 struct ModuleEntry {
     path: String,
     directory: PathBuf,
+    /// Absent from a model exported before it was: `build/` then.
+    build_directory: Option<PathBuf>,
     source_sets: Vec<SourceSetEntry>,
 }
 
@@ -172,9 +174,15 @@ pub(crate) fn parse(root: &Path, text: &str) -> Result<ProjectModel, LoadError> 
             });
             pending_dependencies.push((id, &source_set.module_dependencies));
         }
+        let directory = absolute(&module.directory);
+        let build_directory = match &module.build_directory {
+            Some(build_directory) => absolute(build_directory),
+            None => Module::default_build_directory(&directory),
+        };
         modules.push(Module {
             gradle_path: module.path.clone(),
-            directory: absolute(&module.directory),
+            directory,
+            build_directory,
             source_sets: ids,
         });
     }
@@ -235,6 +243,7 @@ pub(crate) fn parse(root: &Path, text: &str) -> Result<ProjectModel, LoadError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RootOrigin;
 
     const SAMPLE: &str = r#"{
       "version": 1,
@@ -312,6 +321,52 @@ mod tests {
             Some(Path::new("/m2/a-1-sources.jar"))
         );
         assert_eq!(model.jdk.as_ref().unwrap().release, Some(21));
+    }
+
+    #[test]
+    fn source_directories_under_a_modules_build_directory_are_generated() {
+        let text = r#"{
+          "version": 1,
+          "modules": [
+            { "path": ":api", "directory": "api", "sourceSets": [
+                { "name": "main", "kind": "main",
+                  "sourceDirectories": ["api/src/main/kotlin", "api/build/generated/openapi", "api/out/kapt"] }
+            ]},
+            { "path": ":moved", "directory": "moved", "buildDirectory": "moved/out", "sourceSets": [
+                { "name": "main", "kind": "main",
+                  "sourceDirectories": ["moved/src/main/kotlin", "moved/out/generated/ksp", "moved/build/checked-in"] }
+            ]}
+          ]
+        }"#;
+        let model = parse(Path::new("/work"), text).unwrap();
+        let origin_of = |path: &str| {
+            model
+                .source_root_of(Path::new(path))
+                .map(|root| root.origin)
+        };
+        // Without one written, the build directory is the module's `build/`.
+        assert_eq!(
+            origin_of("/work/api/src/main/kotlin/a/A.kt"),
+            Some(RootOrigin::Written)
+        );
+        assert_eq!(
+            origin_of("/work/api/build/generated/openapi/a/Client.kt"),
+            Some(RootOrigin::Generated)
+        );
+        assert_eq!(
+            origin_of("/work/api/out/kapt/a/Mapper.kt"),
+            Some(RootOrigin::Written)
+        );
+        // Moved, it's what the build says, and `build/` is just a directory.
+        assert_eq!(
+            origin_of("/work/moved/out/generated/ksp/a/B.kt"),
+            Some(RootOrigin::Generated)
+        );
+        assert_eq!(
+            origin_of("/work/moved/build/checked-in/a/C.kt"),
+            Some(RootOrigin::Written)
+        );
+        assert_eq!(origin_of("/work/README.kt"), None);
     }
 
     #[test]

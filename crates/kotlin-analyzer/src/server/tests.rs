@@ -1544,6 +1544,42 @@ fn library_classes_a_symbol_search_finds_are_read_when_one_is_chosen() {
 }
 
 #[test]
+fn a_library_file_navigation_opens_gets_no_diagnostics() {
+    let Some(stdlib) = cached_kotlin_stdlib() else {
+        eprintln!("skipped: no kotlin-stdlib in the Gradle cache");
+        return;
+    };
+    let root = workspace_with_stdlib("library-diagnostics", &stdlib);
+    let use_file = root.join("src/main/kotlin/app/Use.kt");
+    let text = "package app\n\nfun doubled() = listOf(1).map { it * 2 }\nfun count(): Int { }\n";
+    std::fs::write(&use_file, text).unwrap();
+    let (mut client, _) =
+        Client::start_offering(&root, json!({ "gradleExport": false }), json!({}));
+    client.wait_for_load(1);
+    client.open(&use_file, text);
+    // The workspace file is judged: its missing return is reported.
+    assert_eq!(client.diagnostics_of(&use_file).len(), 1);
+    let found = client.request(
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": uri(&use_file) },
+            "position": { "line": 2, "character": 27 },
+        }),
+    );
+    let target = if found.is_array() { &found[0] } else { &found };
+    let library_uri = target["uri"].as_str().unwrap_or_default().to_owned();
+    assert!(library_uri.contains("/library-sources/"), "{found}");
+    let library_file = super::convert::path_of(&library_uri.parse().unwrap()).unwrap();
+    let library_text = std::fs::read_to_string(&library_file).unwrap();
+    // Decompiled declarations have no bodies: judged as source, every
+    // function would miss its return.
+    client.open(&library_file, &library_text);
+    assert_eq!(client.diagnostics_of(&library_file), Vec::<String>::new());
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_client_reading_document_content_reads_library_sources_as_documents() {
     let Some(stdlib) = cached_kotlin_stdlib() else {
         eprintln!("skipped: no kotlin-stdlib in the Gradle cache");

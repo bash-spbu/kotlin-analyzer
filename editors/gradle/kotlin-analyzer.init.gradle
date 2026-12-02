@@ -483,6 +483,7 @@ allprojects { project ->
             part.text = JsonOutput.toJson([
                 path: project.path,
                 directory: project.projectDir.absolutePath,
+                buildDirectory: project.layout.buildDirectory.get().asFile.absolutePath,
                 sourceSets: exported,
             ])
         }

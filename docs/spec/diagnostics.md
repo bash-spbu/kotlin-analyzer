@@ -265,6 +265,12 @@ names above.
   at the top or under `kotlin-analyzer`): `diagnostics.disabled` turns checks
   off by name, `diagnostics.experimental: true` turns experimental ones on.
 - Before the workspace has loaded, only `syntax` runs.
+- Only the project's own sources are judged in full. Nothing is reported in
+  generated code (a source directory under its module's build directory:
+  OpenAPI, protobuf, KSP, kapt output) or in a library's file navigation
+  opened (sources JAR entry, decompiled declarations): neither is the user's
+  to fix. A file outside every source root and library gets only `syntax`:
+  there's no classpath to judge it against.
 - A check starts as *experimental* (off unless enabled) and becomes *stable*
   only after the corpus gate passes.
 

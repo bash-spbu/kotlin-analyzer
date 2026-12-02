@@ -770,6 +770,61 @@ fun use(money: Money, gone: Gone): Price {
 }
 
 #[test]
+fn findings_are_reported_in_the_projects_own_sources_only() {
+    // The same mistakes in each file: an unused import, a missing return.
+    // Only the project's own source is judged in full; generated code and a
+    // library's file aren't the user's to fix, and a file outside every
+    // source root has no classpath to judge it against, so it's only read
+    // as Kotlin.
+    let fixture = Fixture::with_mini_stdlib(
+        r#"
+//- /app/b/Use.kt
+package b
+import kotlin.collections.List
+fun count(): Int { }
+//- /build/generated/b/Client.kt
+package b
+import kotlin.collections.List
+fun client(): Int { }
+//- /library/b/Decompiled.kt role=library
+package b
+import kotlin.collections.List
+fun decompiled(): Int { }
+//- /samples/b/Stray.kt role=outside
+package b
+import kotlin.collections.List
+fun stray(): Int { }
+fun broken( {
+"#,
+    );
+    let analysis = analysis(&fixture);
+    let config = crate::DiagnosticsConfig::default();
+    let rendered: Vec<String> = [
+        "/app/b/Use.kt",
+        "/build/generated/b/Client.kt",
+        "/library/b/Decompiled.kt",
+        "/samples/b/Stray.kt",
+    ]
+    .into_iter()
+    .map(|path| {
+        let checks: Vec<&str> = analysis
+            .diagnostics(fixture.file(path), &config)
+            .unwrap()
+            .iter()
+            .map(|diagnostic| diagnostic.check.name())
+            .collect();
+        format!("{path}: [{}]", checks.join(", "))
+    })
+    .collect();
+    expect![[r#"
+        /app/b/Use.kt: [unused-import, missing-return]
+        /build/generated/b/Client.kt: []
+        /library/b/Decompiled.kt: []
+        /samples/b/Stray.kt: [syntax]"#]]
+    .assert_eq(&rendered.join("\n"));
+}
+
+#[test]
 fn null_checks_on_values_that_cannot_be_null() {
     check_diagnostics(
         r#"
@@ -4230,7 +4285,7 @@ fn a_file_opened_before_the_workspace_loads_is_analysed_without_a_model() {
         file,
         text: Some(text.into()),
         language: hir::Language::Kotlin,
-        source_set: None,
+        role: hir::FileRole::Outside,
         directory_package: None,
     }]);
     let analysis = host.analysis();

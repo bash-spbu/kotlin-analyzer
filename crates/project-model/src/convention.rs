@@ -63,6 +63,7 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
         }
         modules.push(Module {
             gradle_path: gradle_path(root, &directory),
+            build_directory: Module::default_build_directory(&directory),
             directory,
             source_sets: ids,
         });

@@ -19,8 +19,12 @@
 //! `deps=:a,:b/test` lists the source sets it sees (`/main` by default);
 //! `root=/app` makes that directory the source set's root, so a file's
 //! directory below it implies its package (`/app/a/b/X.kt`: `a.b`), as a
-//! Gradle source root does — else the file's own directory is a root. A
-//! single `$0` marks the cursor; it is removed from the text.
+//! Gradle source root does — else the file's own directory is a root.
+//! `role=library` makes the file a library's, opened by navigating into it,
+//! and `role=outside` one outside every source root: neither belongs to a
+//! source set. A file under `/build` is generated, the fixture's modules
+//! all being in `/`. A single `$0` marks the cursor; it is removed from the
+//! text.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,7 +36,7 @@ use project_model::{
 use syntax::Language;
 use vfs::{FileId, Vfs};
 
-use crate::{FileChange, RootDatabase, SourceDatabase};
+use crate::{FileChange, FileRole, RootDatabase, SourceDatabase};
 
 /// The cursor marker inside fixture text.
 pub const CURSOR: &str = "$0";
@@ -53,6 +57,8 @@ struct FixtureFile {
     compiler: CompilerOptions,
     /// The source root the file is under, when given.
     root: Option<PathBuf>,
+    /// Set for a file in no source set: a library's, or one outside.
+    standalone: Option<FileRole>,
     text: String,
 }
 
@@ -77,7 +83,11 @@ impl Fixture {
                 file: file_id,
                 text: Some(Arc::from(text.as_str())),
                 language: Language::of_path(&file.path).unwrap_or(Language::Kotlin),
-                source_set: model.source_set_of(&file.path),
+                role: match (file.standalone, model.source_root_of(&file.path)) {
+                    (Some(standalone), _) => standalone,
+                    (None, Some(root)) => FileRole::InSourceSet(root),
+                    (None, None) => FileRole::Outside,
+                },
                 directory_package: model.directory_package(&file.path),
             });
         }
@@ -102,7 +112,7 @@ impl Fixture {
             file: file_id,
             text: Some(Arc::from(text)),
             language: source.language(&self.database),
-            source_set: source.source_set(&self.database),
+            role: source.role(&self.database),
             directory_package: source.directory_package(&self.database).clone(),
         };
         self.vfs
@@ -141,6 +151,7 @@ fn split(fixture: &str) -> Vec<FixtureFile> {
             classpath: Classpath::Complete,
             compiler: CompilerOptions::default(),
             root: None,
+            standalone: None,
             text: String::new(),
         };
         for word in words {
@@ -158,6 +169,10 @@ fn split(fixture: &str) -> Vec<FixtureFile> {
                 file.compiler.language_version = Some(version.to_owned());
             } else if let Some(marker) = word.strip_prefix("optin=") {
                 file.compiler.opt_in.push(marker.to_owned());
+            } else if word == "role=library" {
+                file.standalone = Some(FileRole::Library);
+            } else if word == "role=outside" {
+                file.standalone = Some(FileRole::Outside);
             } else if let Some(root) = word.strip_prefix("root=") {
                 file.root = Some(PathBuf::from(root));
             } else if let Some(dependencies) = word.strip_prefix("deps=") {
@@ -181,7 +196,8 @@ fn model_of(files: &[FixtureFile]) -> ProjectModel {
     let mut modules: Vec<Module> = Vec::new();
     let mut source_sets: Vec<ModelSourceSet> = Vec::new();
     let mut declared_dependencies: Vec<(SourceSetId, Vec<(String, String)>)> = Vec::new();
-    for file in files {
+    let in_source_sets = files.iter().filter(|file| file.standalone.is_none());
+    for file in in_source_sets {
         let module_index = match modules
             .iter()
             .position(|module| module.gradle_path == file.module)
@@ -191,6 +207,7 @@ fn model_of(files: &[FixtureFile]) -> ProjectModel {
                 modules.push(Module {
                     gradle_path: file.module.clone(),
                     directory: PathBuf::from("/"),
+                    build_directory: PathBuf::from("/build"),
                     source_sets: Vec::new(),
                 });
                 modules.len() - 1

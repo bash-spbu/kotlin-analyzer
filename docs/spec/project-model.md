@@ -19,7 +19,9 @@ sets**; the ones that matter:
 
 Each source set lists its **source directories**, including generated ones
 (OpenAPI / protobuf / KSP / kapt output under `build/`). Generated directories
-are ordinary source directories that happen to be produced by the build.
+are resolved like any other — their declarations are seen — but a source
+directory under its module's build directory is *generated*: nothing is
+reported in it (diagnostics.md).
 
 ## Where the model comes from
 
@@ -34,6 +36,7 @@ are ordinary source directories that happen to be produced by the build.
        {
          "path": ":payments:api",
          "directory": "payments/api",
+         "buildDirectory": "payments/api/build",
          "sourceSets": [
            {
              "name": "main",
@@ -51,7 +54,8 @@ are ordinary source directories that happen to be produced by the build.
      ]
    }
    ```
-   Paths are relative to the root unless absolute. Libraries carry exactly the
+   Paths are relative to the root unless absolute. `buildDirectory` is the
+   module's `layout.buildDirectory` (`<directory>/build` when absent). Libraries carry exactly the
    versions the build resolves for that source set — never "the newest in the
    Gradle cache".
 

@@ -73,6 +73,10 @@ class MultiplatformExportTest(unittest.TestCase):
         directories = self.source_set(":core", "jvmMain")["sourceDirectories"]
         self.assertTrue(any(directory.endswith("core/src/jvmMain/kotlin") for directory in directories), directories)
 
+    def test_modules_name_their_build_directory(self) -> None:
+        core = next(module_entry for module_entry in self.model["modules"] if module_entry["path"] == ":core")
+        self.assertEqual(core["buildDirectory"], str(Path(core["directory"]) / "build"))
+
     def test_platform_code_sees_what_it_is_built_on_and_common_code_sees_no_platform(self) -> None:
         self.assertEqual(self.dependencies(":core", "commonMain"), set())
         self.assertIn(":core/commonMain", self.dependencies(":core", "jvmMain"))
