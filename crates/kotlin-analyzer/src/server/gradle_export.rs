@@ -226,12 +226,7 @@ fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
     std::fs::create_dir_all(directory).map_err(cache_failure)?;
     let script = directory.join("kotlin-analyzer.init.gradle");
     std::fs::write(&script, INIT_SCRIPT).map_err(cache_failure)?;
-    let wrapper = root.join("gradlew");
-    let program = if wrapper.is_file() {
-        wrapper
-    } else {
-        PathBuf::from("gradle")
-    };
+    let program = project_model::gradle::program(root);
     let mut command = Command::new(&program);
     let runtime = project_model::jdk::JavaEnvironment::current().runtime();
     if let Some(java_home) = runtime

@@ -4,9 +4,9 @@
 //! this process starts (`host`). A git worktree is a project of its own,
 //! so agents in parallel worktrees each get theirs.
 
+use crate::agent::socket::Stream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -39,7 +39,7 @@ pub(crate) fn command(arguments: &[String]) -> ExitCode {
     }
     let Some(sockets) = sockets else {
         eprintln!(
-            "kotlin-analyzer mcp: no cache directory for the sockets (set HOME or XDG_CACHE_HOME)"
+            "kotlin-analyzer mcp: no cache directory for the sockets (set HOME or XDG_CACHE_HOME; LOCALAPPDATA on Windows)"
         );
         return ExitCode::FAILURE;
     };
@@ -286,8 +286,8 @@ pub(crate) struct Hosts {
 }
 
 struct HostConnection {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    reader: BufReader<Stream>,
+    writer: Stream,
 }
 
 impl Hosts {
@@ -311,7 +311,7 @@ impl Hosts {
                 self.sockets.display()
             ));
         }
-        if let Ok(stream) = UnixStream::connect(&path) {
+        if let Ok(stream) = Stream::connect(&path) {
             return HostConnection::of(stream);
         }
         if !self.own.contains_key(root) {
@@ -320,7 +320,7 @@ impl Hosts {
         }
         let started = Instant::now();
         loop {
-            if let Ok(stream) = UnixStream::connect(&path) {
+            if let Ok(stream) = Stream::connect(&path) {
                 return HostConnection::of(stream);
             }
             if started.elapsed() > START_PATIENCE {
@@ -391,7 +391,7 @@ impl Hosts {
 }
 
 impl HostConnection {
-    fn of(stream: UnixStream) -> Result<HostConnection, String> {
+    fn of(stream: Stream) -> Result<HostConnection, String> {
         let writer = stream.try_clone().map_err(|error| error.to_string())?;
         Ok(HostConnection {
             reader: BufReader::new(stream),

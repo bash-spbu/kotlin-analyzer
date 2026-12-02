@@ -17,8 +17,9 @@ not on the line, a file outside any project, the project still loading).
 
 The analysis is a *host*'s: a language server. Each listens for agents on
 `<cache>/kotlin-analyzer/agent/<hash>.sock` (`<cache>` is
-`$XDG_CACHE_HOME`, else `~/.cache`; the directory is its owner's only, the
-socket mode 0600), `<hash>` a stable 64-bit FNV-1a of the canonical path of
+`$XDG_CACHE_HOME`, else `~/.cache`; on Windows `%LOCALAPPDATA%`; the
+directory is its owner's only, the socket mode 0600 — on Windows, 10 1803
+or later, a Unix-domain socket too, in the user's own profile), `<hash>` a stable 64-bit FNV-1a of the canonical path of
 each of its workspace folders. The line protocol: a request
 `{"id": n, "query": {"kind": "definition", "at": {"file", "line", "symbol"
 | "column"}}}` (or `"symbols"` with `query`, `"outline"`/`"diagnostics"`

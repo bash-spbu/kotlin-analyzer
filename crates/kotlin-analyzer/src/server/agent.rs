@@ -4,9 +4,8 @@
 //! unsaved text included. Answers are plain text for a language model:
 //! `path:line:column`, relative to the root inside it, with the line.
 
+use crate::agent::socket::{self, Listener, Stream};
 use std::io::BufReader;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,7 +37,7 @@ impl Drop for ListeningSocket {
 /// Where an agent's answer goes: the connection it asked on.
 #[derive(Clone)]
 pub(super) struct Replier {
-    stream: Arc<Mutex<UnixStream>>,
+    stream: Arc<Mutex<Stream>>,
 }
 
 impl Replier {
@@ -60,7 +59,7 @@ pub(super) fn listen(
     if std::fs::create_dir_all(directory).is_err() {
         return Vec::new();
     }
-    let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    socket::restrict_directory(directory);
     let mut sockets = Vec::new();
     for root in roots {
         let path = protocol::socket_path(directory, root);
@@ -71,16 +70,16 @@ pub(super) fn listen(
             continue;
         }
         if path.exists() {
-            if UnixStream::connect(&path).is_ok() {
+            if Stream::connect(&path).is_ok() {
                 // Another host answers for this root.
                 continue;
             }
             let _ = std::fs::remove_file(&path);
         }
-        let Ok(listener) = UnixListener::bind(&path) else {
+        let Ok(listener) = Listener::bind(&path) else {
             continue;
         };
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        socket::restrict_socket(&path);
         let tasks = tasks.clone();
         std::thread::Builder::new()
             .name("kotlin-analyzer-agent-socket".to_owned())
@@ -91,7 +90,7 @@ pub(super) fn listen(
     sockets
 }
 
-fn accept(listener: &UnixListener, tasks: &Sender<Task>) {
+fn accept(listener: &Listener, tasks: &Sender<Task>) {
     for stream in listener.incoming().flatten() {
         let tasks = tasks.clone();
         std::thread::Builder::new()
@@ -102,7 +101,7 @@ fn accept(listener: &UnixListener, tasks: &Sender<Task>) {
 }
 
 /// Reads one connection's requests until it closes.
-fn serve(stream: UnixStream, tasks: &Sender<Task>) {
+fn serve(stream: Stream, tasks: &Sender<Task>) {
     let Ok(writer) = stream.try_clone() else {
         return;
     };

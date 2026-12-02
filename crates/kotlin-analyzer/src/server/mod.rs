@@ -1798,11 +1798,9 @@ impl GlobalState {
     ) {
         let path = request.query.file().map(std::path::Path::to_path_buf);
         let file = path.as_deref().and_then(|path| {
-            self.vfs.file_id(path).or_else(|| {
-                path.canonicalize()
-                    .ok()
-                    .and_then(|path| self.vfs.file_id(&path))
-            })
+            self.vfs
+                .file_id(path)
+                .or_else(|| convert::canonical(path).and_then(|path| self.vfs.file_id(&path)))
         });
         let root = path
             .as_deref()

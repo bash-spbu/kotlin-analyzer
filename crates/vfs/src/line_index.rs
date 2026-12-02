@@ -71,16 +71,25 @@ impl LineIndex {
     }
 
     /// The byte offset of `position` in `text`; a column past the end of its
-    /// line lands at the line's end, a line past the end at the text's end.
+    /// line lands at the line's end — before its line break, `\r\n` as
+    /// much as `\n` — a line past the end at the text's end.
     pub fn offset(&self, text: &str, position: LineColumn) -> usize {
         let Some(line_start) = self.line_starts.get(position.line as usize).copied() else {
             return self.text_length;
         };
-        let line_end = self
-            .line_starts
-            .get(position.line as usize + 1)
-            .map(|next| next - 1)
-            .unwrap_or(self.text_length);
+        let line_end = match self.line_starts.get(position.line as usize + 1) {
+            Some(next) => {
+                let line_feed = next - 1;
+                let ends_in_crlf =
+                    line_feed > line_start && text.as_bytes()[line_feed - 1] == b'\r';
+                if ends_in_crlf {
+                    line_feed - 1
+                } else {
+                    line_feed
+                }
+            }
+            None => self.text_length,
+        };
         let mut units = 0u32;
         for (relative, character) in text[line_start..line_end].char_indices() {
             if units >= position.column {
@@ -134,6 +143,30 @@ mod tests {
             }
         );
         assert_eq!(index.offset(text, position), equals);
+    }
+
+    #[test]
+    fn a_crlf_line_ends_before_its_carriage_return() {
+        let text = "val a = 1\r\nval bb = 2\r\n";
+        let index = LineIndex::new(text);
+        let b = text.find('b').unwrap();
+        let position = LineColumn { line: 1, column: 4 };
+        assert_eq!(index.line_column(text, b), position);
+        assert_eq!(index.offset(text, position), b);
+        // Past the end of a line: before `\r\n`, never between them.
+        let first_end = text.find('\r').unwrap();
+        let past_the_end = LineColumn {
+            line: 0,
+            column: 99,
+        };
+        assert_eq!(index.offset(text, past_the_end), first_end);
+        assert_eq!(
+            index.line_column(text, first_end),
+            LineColumn { line: 0, column: 9 }
+        );
+        // A line that ends in `\n` alone keeps its last character.
+        let mixed = "ab\ncd\r\n";
+        assert_eq!(LineIndex::new(mixed).offset(mixed, past_the_end), 2);
     }
 
     #[test]

@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// The Java launcher's file name in a JDK's `bin` and on `PATH`.
+pub const JAVA_EXECUTABLE: &str = if cfg!(windows) { "java.exe" } else { "java" };
+
 /// What the environment says about Java, read once: tests make their own.
 #[derive(Clone, Debug, Default)]
 pub struct JavaEnvironment {
@@ -10,7 +13,7 @@ pub struct JavaEnvironment {
     pub java_home: Option<PathBuf>,
     /// `PATH`'s directories.
     pub path: Vec<PathBuf>,
-    /// The user's home directory (`HOME`), which holds `.jdks`.
+    /// The user's home directory, which holds `.jdks`.
     pub home: Option<PathBuf>,
     /// On macOS, its `java` stub.
     pub macos_stub: Option<MacOsStub>,
@@ -57,7 +60,7 @@ impl JavaRuntime {
     /// The `java` to run.
     pub fn java(&self) -> PathBuf {
         match self.home() {
-            Some(home) => home.join("bin").join("java"),
+            Some(home) => home.join("bin").join(JAVA_EXECUTABLE),
             None => PathBuf::from("java"),
         }
     }
@@ -77,7 +80,7 @@ impl JavaEnvironment {
         let path = std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::user_directories::home();
         let macos_stub = cfg!(target_os = "macos").then(|| MacOsStub {
             java: PathBuf::from("/usr/bin/java"),
             installed_jdks: [Some(PathBuf::from("/Library/Java/JavaVirtualMachines"))]
@@ -104,7 +107,7 @@ impl JavaEnvironment {
         let java_home = self
             .java_home
             .as_ref()
-            .filter(|home| home.join("bin").join("java").is_file());
+            .filter(|home| home.join("bin").join(JAVA_EXECUTABLE).is_file());
         if let Some(home) = java_home {
             return Some(JavaRuntime::JavaHome(home.clone()));
         }
@@ -149,7 +152,7 @@ impl JavaEnvironment {
         let Some(java) = self
             .path
             .iter()
-            .map(|directory| directory.join("java"))
+            .map(|directory| directory.join(JAVA_EXECUTABLE))
             .find(|java| java.is_file())
         else {
             return false;
@@ -180,7 +183,7 @@ pub fn jdk_home_in(directory: &Path) -> Option<PathBuf> {
         directory.join("Contents").join("Home"),
     ]
     .into_iter()
-    .find(|home| home.join("bin").join("java").is_file())
+    .find(|home| home.join("bin").join(JAVA_EXECUTABLE).is_file())
 }
 
 /// A JDK's feature release, from its `release` file's `JAVA_VERSION`
@@ -206,7 +209,7 @@ mod tests {
     /// A fake JDK at `directory` (`bin/java`, a `release` file).
     fn fake_jdk(directory: &Path, version: &str) {
         std::fs::create_dir_all(directory.join("bin")).unwrap();
-        std::fs::write(directory.join("bin/java"), "").unwrap();
+        std::fs::write(directory.join("bin").join(JAVA_EXECUTABLE), "").unwrap();
         std::fs::write(
             directory.join("release"),
             format!("IMPLEMENTOR=\"Someone\"\nJAVA_VERSION=\"{version}\"\n"),
@@ -233,7 +236,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".jdks/.kotlin-analyzer-download")).unwrap();
         fake_jdk(&root.join("java-home"), "11.0.2");
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::write(root.join("bin/java"), "").unwrap();
+        std::fs::write(root.join("bin").join(JAVA_EXECUTABLE), "").unwrap();
 
         let downloaded_only = JavaEnvironment {
             java_home: Some(root.join("no-such-jdk")),

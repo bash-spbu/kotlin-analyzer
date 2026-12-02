@@ -7,25 +7,116 @@ use lsp_types::{Position, Range, Uri};
 use syntax::TextRange;
 use vfs::{ColumnUnit, LineColumn, LineIndex};
 
+/// How this system writes a file's path, which a `file:` URI spells with
+/// `/` whatever it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PathStyle {
+    /// `/home/me/A.kt`.
+    Unix,
+    /// `C:\Users\me\A.kt`, or a share's `\\server\share\A.kt`.
+    Windows,
+}
+
+impl PathStyle {
+    const HOST: PathStyle = if cfg!(windows) {
+        PathStyle::Windows
+    } else {
+        PathStyle::Unix
+    };
+}
+
 /// The path of a `file:` URI.
 pub fn path_of(uri: &Uri) -> Option<PathBuf> {
-    let text = uri.as_str();
-    let encoded = text.strip_prefix("file://")?;
-    Some(PathBuf::from(percent_decode(encoded)))
+    path_text_of(uri.as_str(), PathStyle::HOST).map(PathBuf::from)
 }
 
 /// The `file:` URI of an absolute path.
 pub fn uri_of(path: &Path) -> Option<Uri> {
-    let mut encoded = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte);
-        if unreserved {
+    Uri::from_str(&uri_text_of(&path.to_string_lossy(), PathStyle::HOST)).ok()
+}
+
+/// `path` resolved as the file system has it (symlinks followed) — on
+/// Windows without the `\\?\` prefix `canonicalize` adds, so it compares
+/// with the paths of clients' URIs.
+pub fn canonical(path: &Path) -> Option<PathBuf> {
+    let resolved = path.canonicalize().ok()?;
+    Some(PathBuf::from(without_verbatim_prefix(
+        &resolved.to_string_lossy(),
+    )))
+}
+
+/// A Windows path without its verbatim prefix: `\\?\C:\x` → `C:\x`,
+/// `\\?\UNC\server\x` → `\\server\x`; any other path as it is.
+fn without_verbatim_prefix(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
+}
+
+/// The path a `file:` URI names, as `style` writes it: its host, when it
+/// has one (not `localhost`), is a Windows share's server.
+fn path_text_of(uri: &str, style: PathStyle) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let (host, path) = match rest.find('/') {
+        Some(slash) => (&rest[..slash], &rest[slash..]),
+        None => (rest, "/"),
+    };
+    let decoded = percent_decode(path);
+    let local = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+    match style {
+        PathStyle::Unix => local.then_some(decoded),
+        PathStyle::Windows if !local => Some(format!(r"\\{host}{}", decoded.replace('/', r"\"))),
+        PathStyle::Windows => {
+            let path = decoded.strip_prefix('/').unwrap_or(&decoded);
+            Some(with_upper_case_drive(&path.replace('/', r"\")))
+        }
+    }
+}
+
+/// `c:\x` → `C:\x`: clients spell a drive either way, and a file must be
+/// one file whichever they use.
+fn with_upper_case_drive(path: &str) -> String {
+    let mut characters = path.chars();
+    let drive = characters.next();
+    let has_drive =
+        drive.is_some_and(|drive| drive.is_ascii_alphabetic()) && characters.next() == Some(':');
+    match drive {
+        Some(drive) if has_drive => format!("{}{}", drive.to_ascii_uppercase(), &path[1..]),
+        _ => path.to_owned(),
+    }
+}
+
+/// The `file:` URI of `path`, an absolute path as `style` writes it.
+fn uri_text_of(path: &str, style: PathStyle) -> String {
+    let (host, spelled) = match style {
+        PathStyle::Unix => (String::new(), path.to_owned()),
+        PathStyle::Windows => {
+            let path = without_verbatim_prefix(path);
+            match path.strip_prefix(r"\\") {
+                Some(share) => {
+                    let (server, rest) = share.split_once('\\').unwrap_or((share, ""));
+                    (server.to_owned(), format!("/{}", rest.replace('\\', "/")))
+                }
+                None => (
+                    String::new(),
+                    format!("/{}", with_upper_case_drive(&path).replace('\\', "/")),
+                ),
+            }
+        }
+    };
+    // `:` stays as it is, so a drive reads `C:` — as most clients write it.
+    let keeps = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte);
+    let drive_colon = style == PathStyle::Windows;
+    let mut encoded = format!("file://{host}");
+    for byte in spelled.bytes() {
+        if keeps(byte) || (drive_colon && byte == b':') {
             encoded.push(byte as char);
         } else {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    Uri::from_str(&encoded).ok()
+    encoded
 }
 
 fn percent_decode(text: &str) -> String {
@@ -149,6 +240,54 @@ mod tests {
             apply_changes("class A", vec![whole], ColumnUnit::Utf16),
             "class B"
         );
+    }
+
+    #[test]
+    fn windows_paths_and_uris_round_trip_with_drives_and_shares() {
+        let windows = PathStyle::Windows;
+        let path = r"C:\Users\me\Мои проекты\A B.kt";
+        let uri = uri_text_of(path, windows);
+        assert_eq!(
+            uri,
+            "file:///C:/Users/me/%D0%9C%D0%BE%D0%B8%20%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B/A%20B.kt"
+        );
+        assert_eq!(path_text_of(&uri, windows).as_deref(), Some(path));
+        // VS Code's spelling: a lower-case drive, its colon encoded.
+        assert_eq!(
+            path_text_of("file:///c%3A/Users/me/A.kt", windows).as_deref(),
+            Some(r"C:\Users\me\A.kt")
+        );
+        // A share: the URI's host is its server.
+        let share = r"\\build\sources\A.kt";
+        assert_eq!(uri_text_of(share, windows), "file://build/sources/A.kt");
+        assert_eq!(
+            path_text_of("file://build/sources/A.kt", windows).as_deref(),
+            Some(share)
+        );
+        // What `canonicalize` gives: the same file.
+        assert_eq!(
+            uri_text_of(r"\\?\c:\Users\me\A.kt", windows),
+            "file:///C:/Users/me/A.kt"
+        );
+        assert_eq!(
+            without_verbatim_prefix(r"\\?\UNC\build\sources"),
+            r"\\build\sources"
+        );
+    }
+
+    #[test]
+    fn a_unix_uri_names_a_local_file_only() {
+        let unix = PathStyle::Unix;
+        assert_eq!(
+            path_text_of("file:///home/me/A.kt", unix).as_deref(),
+            Some("/home/me/A.kt")
+        );
+        assert_eq!(
+            path_text_of("file://localhost/home/me/A.kt", unix).as_deref(),
+            Some("/home/me/A.kt")
+        );
+        assert_eq!(path_text_of("file://elsewhere/home/me/A.kt", unix), None);
+        assert_eq!(path_text_of("https://example.com/A.kt", unix), None);
     }
 
     #[test]

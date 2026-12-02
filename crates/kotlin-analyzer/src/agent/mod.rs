@@ -8,3 +8,4 @@ mod debug;
 mod host;
 pub(crate) mod mcp;
 pub(crate) mod protocol;
+pub(crate) mod socket;

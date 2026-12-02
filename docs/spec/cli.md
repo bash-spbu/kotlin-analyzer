@@ -17,4 +17,7 @@
 Environment: `KOTLIN_ANALYZER_LOG=<filter>` (e.g. `info`, `hir_ty=debug`)
 logs to stderr; `KOTLIN_ANALYZER_LOG_FILE=<path>` logs to a file instead.
 Caches live under `$XDG_CACHE_HOME/kotlin-analyzer` (default
-`~/.cache/kotlin-analyzer`).
+`~/.cache/kotlin-analyzer`); on Windows under
+`%LOCALAPPDATA%\kotlin-analyzer` (default
+`%USERPROFILE%\AppData\Local\kotlin-analyzer`). Other specs write the
+cache as `$XDG_CACHE_HOME/kotlin-analyzer`; on Windows it is this one.

@@ -1,0 +1,30 @@
+# Builds and tests the server on Windows, which the developers' machines
+# don't run: every push to `main`, or by hand.
+name: windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      # Kotlin and Java fixtures are compared byte for byte: no CRLF.
+      - name: Check out as written
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked --package kotlin-analyzer
+      - name: Smoke test
+        run: target/debug/kotlin-analyzer.exe --version
+      - name: Test
+        run: cargo test --locked --workspace --quiet

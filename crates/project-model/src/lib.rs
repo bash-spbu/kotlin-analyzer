@@ -7,8 +7,10 @@
 //! missing. See `docs/spec/project-model.md`.
 
 mod convention;
+pub mod gradle;
 pub mod jdk;
 mod project_json;
+pub mod user_directories;
 
 use std::path::{Path, PathBuf};
 

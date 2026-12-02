@@ -249,12 +249,7 @@ fn gradle(root: &Path, arguments: &[String], agent: &str) -> Result<Command, Str
         agent.rsplit(':').next().unwrap_or("0")
     ));
     std::fs::write(&script, init_script(agent)).map_err(|error| error.to_string())?;
-    let wrapper = root.join("gradlew");
-    let mut command = if wrapper.is_file() {
-        Command::new(wrapper)
-    } else {
-        Command::new("gradle")
-    };
+    let mut command = Command::new(project_model::gradle::program(root));
     let runtime = JavaEnvironment::current().runtime();
     if let Some(java_home) = runtime
         .as_ref()

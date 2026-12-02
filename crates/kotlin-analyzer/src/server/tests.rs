@@ -978,12 +978,15 @@ fn several_workspace_folders_are_one_workspace_that_follows_their_changes() {
 }
 
 /// An executable script at `path` that runs `body` (`/bin/sh`).
+#[cfg(unix)]
 fn script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+// The formatter is a shell script.
+#[cfg(unix)]
 #[test]
 fn formatting_runs_the_configured_formatter_and_shows_its_complaints_only_to_the_user() {
     crate::log::capture();
@@ -1194,7 +1197,8 @@ fn code_lenses_run_tests_and_count_references_when_resolved_and_selection_grows(
 #[test]
 fn an_agent_asks_the_editors_server_on_its_socket_and_sees_unsaved_text() {
     use std::io::BufReader;
-    use std::os::unix::net::UnixStream;
+
+    use crate::agent::socket::Stream;
 
     use crate::agent::protocol::{self, AgentQuery, AgentReply, AgentRequest, SourcePosition};
 
@@ -1214,15 +1218,18 @@ fn an_agent_asks_the_editors_server_on_its_socket_and_sees_unsaved_text() {
         std::thread::sleep(Duration::from_millis(10));
     }
     // The socket's directory is only its owner's.
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&sockets).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&sockets).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
     // Unsaved in the editor: a second use.
     client.open(
         &file,
         "package app\nfun total() = 1\nfun use() = total()\nfun again() = total()\n",
     );
-    let stream = UnixStream::connect(&socket).unwrap();
+    let stream = Stream::connect(&socket).unwrap();
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let mut ask = |id: u64, query: AgentQuery| -> AgentReply {

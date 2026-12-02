@@ -115,10 +115,11 @@ impl FileSink {
     /// The file's path, the home directory written `~`.
     pub(super) fn display_path(&self) -> String {
         let path = self.path.to_string_lossy().into_owned();
-        match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-                format!("~{}", &path[home.len()..])
-            }
+        let home = project_model::user_directories::home()
+            .map(|home| home.to_string_lossy().into_owned())
+            .filter(|home| !home.is_empty());
+        match home {
+            Some(home) if path.starts_with(&home) => format!("~{}", &path[home.len()..]),
             _ => path,
         }
     }

@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// The cache directory of the server.
 pub fn cache_directory() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))?;
-    Some(base.join("kotlin-analyzer"))
+    Some(project_model::user_directories::cache()?.join("kotlin-analyzer"))
 }
 
 /// The file holding `entry` of `archive`, written once; `None` when it
