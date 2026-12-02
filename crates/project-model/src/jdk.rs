@@ -286,14 +286,15 @@ mod tests {
     #[test]
     fn macos_java_stub_counts_only_with_an_installed_jdk() {
         let root = scratch("stub");
-        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
-        std::fs::write(root.join("usr/bin/java"), "").unwrap();
+        let stub = root.join("usr").join("bin").join(JAVA_EXECUTABLE);
+        std::fs::create_dir_all(root.join("usr").join("bin")).unwrap();
+        std::fs::write(&stub, "").unwrap();
         let stub_only = JavaEnvironment {
             java_home: None,
-            path: vec![root.join("usr/bin")],
+            path: vec![root.join("usr").join("bin")],
             home: Some(root.join("user")),
             macos_stub: Some(MacOsStub {
-                java: root.join("usr/bin/java"),
+                java: stub.clone(),
                 installed_jdks: vec![root.join("JavaVirtualMachines")],
             }),
         };
