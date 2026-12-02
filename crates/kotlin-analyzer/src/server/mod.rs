@@ -740,6 +740,7 @@ impl GlobalState {
             .emit();
         let sender = self.task_sender.clone();
         let progress = progress::Progress::begun(self.task_sender.clone(), token);
+        let java = self.java.clone();
         std::thread::Builder::new()
             .name("kotlin-analyzer-loader".to_owned())
             .spawn(move || {
@@ -751,7 +752,7 @@ impl GlobalState {
                         if folders[0].0.join("panic-while-loading").exists() {
                             panic!("a test panic while loading");
                         }
-                        load::read_workspaces_reporting(&folders, &indexed, &|step| {
+                        load::read_workspaces_reporting(&folders, &indexed, &java, &|step| {
                             let (message, percentage) = match step {
                                 load::LoadStep::ReadingModel => {
                                     ("Reading the project model".to_owned(), None)

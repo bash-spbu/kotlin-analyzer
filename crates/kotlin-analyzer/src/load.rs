@@ -55,7 +55,8 @@ pub enum LoadStep {
 pub fn read_workspaces(
     folders: &[(PathBuf, Option<PathBuf>)],
 ) -> Result<LoadedFiles, project_model::LoadError> {
-    read_workspaces_reporting(folders, &IndexedStamps::default(), &|_| {})
+    let java = project_model::jdk::JavaEnvironment::current();
+    read_workspaces_reporting(folders, &IndexedStamps::default(), &java, &|_| {})
 }
 
 /// [`read_workspaces`], telling `report` each step as it comes.
@@ -63,10 +64,12 @@ pub fn read_workspaces(
 pub type IndexedStamps = rustc_hash::FxHashMap<hir::LibrarySource, hir::ArchiveStamp>;
 
 /// The workspace of `folders`, reporting its steps; an archive in `indexed`
-/// with the same stamp now isn't read again.
+/// with the same stamp now isn't read again. A model that names no JDK
+/// gets `java`'s, as the server finds it.
 pub fn read_workspaces_reporting(
     folders: &[(PathBuf, Option<PathBuf>)],
     indexed: &IndexedStamps,
+    java: &project_model::jdk::JavaEnvironment,
     report: &(dyn Fn(LoadStep) + Sync),
 ) -> Result<LoadedFiles, project_model::LoadError> {
     report(LoadStep::ReadingModel);
@@ -101,7 +104,7 @@ pub fn read_workspaces_reporting(
     } else {
         crate::server::cache_directory().map(|cache| crate::library_index_cache::directory(&cache))
     };
-    let libraries = index_libraries(&model, indexed, index_cache.as_deref(), report);
+    let libraries = index_libraries(&model, indexed, index_cache.as_deref(), java, report);
     let library_time = started.elapsed();
     Ok(LoadedFiles {
         model: Arc::new(model),
@@ -121,6 +124,7 @@ pub fn index_libraries(
     model: &ProjectModel,
     indexed: &IndexedStamps,
     index_cache: Option<&Path>,
+    java: &project_model::jdk::JavaEnvironment,
     report: &(dyn Fn(LoadStep) + Sync),
 ) -> LoadedLibraries {
     let mut sources: Vec<hir::LibrarySource> = Vec::new();
@@ -141,7 +145,7 @@ pub fn index_libraries(
         }
         by_source_set.push(indices);
     }
-    let jdk = jdk_library(model).map(|jdk| {
+    let jdk = jdk_library(model, java).map(|jdk| {
         sources.push(jdk);
         sources.len() - 1
     });
@@ -201,12 +205,17 @@ pub fn index_libraries(
 }
 
 /// The JDK's API (`lib/ct.sym`, for the project's release) and sources
-/// (`lib/src.zip`): from the model, `JAVA_HOME`, or a JDK in `~/.jdks`.
-fn jdk_library(model: &ProjectModel) -> Option<hir::LibrarySource> {
-    let home = model.jdk.as_ref().map(|jdk| jdk.home.clone()).or_else(|| {
-        let runtime = project_model::jdk::JavaEnvironment::current().runtime()?;
-        runtime.home().map(Path::to_path_buf)
-    })?;
+/// (`lib/src.zip`): from the model, else `java`'s (`JAVA_HOME`, or a JDK in
+/// `~/.jdks`; a `java` on `PATH` has no home to read them in).
+fn jdk_library(
+    model: &ProjectModel,
+    java: &project_model::jdk::JavaEnvironment,
+) -> Option<hir::LibrarySource> {
+    let home = model
+        .jdk
+        .as_ref()
+        .map(|jdk| jdk.home.clone())
+        .or_else(|| java.runtime()?.home().map(Path::to_path_buf))?;
     let symbols = home.join("lib/ct.sym");
     if !symbols.is_file() {
         return None;
@@ -387,6 +396,11 @@ fn file_change(
 mod tests {
     use super::*;
 
+    /// A machine without a JDK: what's indexed is the model's alone.
+    fn no_jdk() -> project_model::jdk::JavaEnvironment {
+        project_model::jdk::JavaEnvironment::default()
+    }
+
     fn model_with_releases(releases: &[(project_model::Platform, Option<u32>)]) -> ProjectModel {
         let source_sets = releases
             .iter()
@@ -439,6 +453,36 @@ mod tests {
     }
 
     #[test]
+    fn the_jdk_indexed_is_the_one_the_servers_java_environment_has() {
+        let home =
+            std::env::temp_dir().join(format!("kotlin-analyzer-jdk-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("lib")).unwrap();
+        std::fs::write(
+            home.join("bin").join(project_model::jdk::JAVA_EXECUTABLE),
+            "",
+        )
+        .unwrap();
+        std::fs::write(home.join("lib/ct.sym"), "").unwrap();
+        std::fs::write(home.join("release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
+        let mut model = model_with_releases(&[(project_model::Platform::Jvm, Some(21))]);
+        model.jdk = None;
+        let with_home = project_model::jdk::JavaEnvironment {
+            java_home: Some(home.clone()),
+            ..no_jdk()
+        };
+        let jdk = jdk_library(&model, &with_home).expect("the environment's JDK");
+        assert_eq!(jdk.archive, home.join("lib/ct.sym"));
+        assert_eq!(
+            jdk_library(&model, &no_jdk()),
+            None,
+            "none when the server has none"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn a_reload_reads_again_only_the_archives_that_changed() {
         let directory =
             std::env::temp_dir().join(format!("kotlin-analyzer-reindex-{}", std::process::id()));
@@ -488,7 +532,7 @@ mod tests {
                 })
                 .collect()
         };
-        let first = index_libraries(&model, &IndexedStamps::default(), None, &|_| {});
+        let first = index_libraries(&model, &IndexedStamps::default(), None, &no_jdk(), &|_| {});
         assert_eq!(
             kinds(&first),
             [
@@ -500,7 +544,7 @@ mod tests {
         apply_libraries(&mut host, first);
         // One archive rebuilt in place: longer.
         write_jar("changed.jar", &["b/B.txt", "b/C.txt"]);
-        let second = index_libraries(&model, &host.library_stamps(), None, &|_| {});
+        let second = index_libraries(&model, &host.library_stamps(), None, &no_jdk(), &|_| {});
         assert_eq!(
             kinds(&second),
             [
@@ -546,6 +590,7 @@ mod tests {
             &model,
             &IndexedStamps::default(),
             Some(&cache),
+            &no_jdk(),
             &|_| {},
         ));
         let hir::LibraryIndex::Read(indexed) = first else {
@@ -567,6 +612,7 @@ mod tests {
             &model,
             &IndexedStamps::default(),
             Some(&cache),
+            &no_jdk(),
             &|_| {},
         ));
         let hir::LibraryIndex::Read(from_disk) = again else {
@@ -574,7 +620,7 @@ mod tests {
         };
         assert_eq!(from_disk, indexed);
         // Without the cache the garbage is what's read.
-        let uncached = index_libraries(&model, &IndexedStamps::default(), None, &|_| {});
+        let uncached = index_libraries(&model, &IndexedStamps::default(), None, &no_jdk(), &|_| {});
         assert!(
             uncached.failures.iter().any(|(archive, _)| *archive == jar),
             "the replaced archive can't be read"
