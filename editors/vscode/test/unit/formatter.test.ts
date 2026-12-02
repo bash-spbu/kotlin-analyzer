@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { gunzipSync } from "node:zlib";
+import { deflateRawSync, gunzipSync } from "node:zlib";
 
 import {
   downloadFormatter,
@@ -15,6 +15,8 @@ import {
   formatterOf,
   installedProgram,
   tarMember,
+  verifiedProgram,
+  zipFileNamed,
   type FormatterAsset,
 } from "../../src/formatter";
 import { ChecksumMismatch } from "../../src/release";
@@ -70,7 +72,83 @@ describe("formatterAsset", () => {
       installedProgram("/storage", jar!),
       path.join("/storage", "formatters", "ktfmt-0.65", "ktfmt-0.65-with-dependencies.jar"),
     );
-    assert.equal(formatterAsset("ktrs", "win32", "x64"), undefined);
+    assert.equal(formatterAsset("ktrs", "freebsd", "x64"), undefined);
+  });
+
+  it("is each formatter's Windows zip, and ktfmt's jar on Windows on ARM", () => {
+    const ktrs = formatterAsset("ktrs", "win32", "x64");
+    assert.equal(
+      ktrs?.url,
+      "https://github.com/Hexay/ktrs/releases/download/v0.5.3/ktrs-v0.5.3-x86_64-pc-windows-msvc.zip",
+    );
+    assert.equal(ktrs?.sha256, "6a252504bb146dda688b10058ce64ce98931e3c23e79a1e87e58c9fb119ebbb9");
+    assert.deepEqual(ktrs?.packaging, { kind: "zip", program: "ktrs.exe" });
+    assert.equal(installedProgram("/storage", ktrs!), path.join("/storage", "formatters", "ktrs-0.5.3", "ktrs.exe"));
+    assert.equal(formatterAsset("ktrs", "win32", "arm64")?.sha256, "119c241e28215e06933b600d2da915aec40e8fed41f6a77b2d86b818db2cd1f2");
+    const ktfmt = formatterAsset("ktfmt", "win32", "x64");
+    assert.equal(ktfmt?.url, "https://github.com/facebook/ktfmt/releases/download/v0.65/ktfmt-windows-x86_64-0.65.zip");
+    assert.deepEqual(ktfmt?.packaging, { kind: "zip", program: "ktfmt.exe" });
+    assert.deepEqual(formatterAsset("ktfmt", "win32", "arm64")?.packaging, { kind: "jar" });
+  });
+});
+
+/** A zip of `files`: each stored or deflated, as `deflated` says. */
+function zip(files: Array<{ name: string; text: string; deflated: boolean }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = Buffer.from(file.name, "utf8");
+    const raw = Buffer.from(file.text, "utf8");
+    const data = file.deflated ? deflateRawSync(raw) : raw;
+    const method = file.deflated ? 8 : 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, name, data);
+    centrals.push(central, name);
+    offset += local.length + name.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+describe("zipFileNamed", () => {
+  it("finds the program by its name in any directory, stored or deflated", () => {
+    const archive = zip([
+      { name: "ktrs-v0.5.3-x86_64-pc-windows-msvc/README.md", text: "read me", deflated: false },
+      { name: "ktrs-v0.5.3-x86_64-pc-windows-msvc/ktrs.exe", text: "MZ the program", deflated: true },
+      { name: "other/not-ktrs.exe", text: "decoy", deflated: false },
+    ]);
+    assert.equal(zipFileNamed(archive, "ktrs.exe")?.toString("utf8"), "MZ the program");
+    assert.equal(zipFileNamed(archive, "README.md")?.toString("utf8"), "read me");
+    assert.equal(zipFileNamed(archive, "ktfmt.exe"), undefined);
+    assert.equal(zipFileNamed(Buffer.from("not a zip"), "ktrs.exe"), undefined);
+  });
+
+  it("is what a checked Windows download gives", () => {
+    const archive = zip([{ name: "ktrs-v0.5.3-x86_64-pc-windows-msvc/ktrs.exe", text: "MZ", deflated: true }]);
+    const asset: FormatterAsset = {
+      ...formatterAsset("ktrs", "win32", "x64")!,
+      sha256: createHash("sha256").update(archive).digest("hex"),
+    };
+    assert.equal(verifiedProgram(asset, archive).toString("utf8"), "MZ");
   });
 });
 

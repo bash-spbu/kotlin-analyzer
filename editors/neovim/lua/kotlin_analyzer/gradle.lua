@@ -26,10 +26,13 @@ local function current_path()
   return file
 end
 
+--- Python 3: Windows installs `python` (and `py`), no `python3`.
+local python = vim.fn.has("win32") == 1 and "python" or "python3"
+
 --- The projects holding the current file, nearest first: { path, directory }.
 ---@return { path: string, directory: string }[]
 function gradle.projects()
-  local result = vim.system({ "python3", "-I", script(), "projects", current_path() }, { text = true }):wait()
+  local result = vim.system({ python, "-I", script(), "projects", current_path() }, { text = true }):wait()
   if result.code ~= 0 then
     return {}
   end
@@ -39,7 +42,7 @@ end
 local function run_in_terminal(arguments)
   vim.cmd("botright 15split")
   vim.cmd.enew()
-  vim.fn.jobstart(vim.list_extend({ "python3", "-I", script() }, arguments), { term = true })
+  vim.fn.jobstart(vim.list_extend({ python, "-I", script() }, arguments), { term = true })
   vim.cmd.startinsert()
 end
 

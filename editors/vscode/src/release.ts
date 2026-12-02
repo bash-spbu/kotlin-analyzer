@@ -18,8 +18,11 @@ export function targetOf(platform: NodeJS.Platform, architecture: string): Targe
   const systems: Partial<Record<NodeJS.Platform, string>> = {
     darwin: "apple-darwin",
     linux: "unknown-linux-gnu",
+    win32: "pc-windows-msvc",
   };
-  const architectures: Record<string, string> = { arm64: "aarch64", x64: "x86_64" };
+  // Windows on ARM runs the x64 build, emulated: there's no ARM one.
+  const architectures: Record<string, string> =
+    platform === "win32" ? { arm64: "x86_64", x64: "x86_64" } : { arm64: "aarch64", x64: "x86_64" };
   const system = systems[platform];
   const machine = architectures[architecture];
   if (system === undefined) {
@@ -40,9 +43,19 @@ export function assetUrl(downloads: string, version: string, triple: string): st
   return `${downloads}/v${version}/${assetName(triple)}`;
 }
 
+/** Python 3 on `platform`: Windows installs `python` (and `py`), no `python3`. */
+export function pythonOn(platform: NodeJS.Platform): string {
+  return platform === "win32" ? "python" : "python3";
+}
+
+/** A program's file name on `platform`: `name.exe` on Windows. */
+export function executableName(name: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${name}.exe` : name;
+}
+
 /** Where a downloaded release lives: one directory per version. */
-export function installedBinary(storage: string, version: string): string {
-  return path.join(storage, "server", version, "kotlin-analyzer");
+export function installedBinary(storage: string, version: string, platform: NodeJS.Platform): string {
+  return path.join(storage, "server", version, executableName("kotlin-analyzer", platform));
 }
 
 export class ChecksumMismatch extends Error {

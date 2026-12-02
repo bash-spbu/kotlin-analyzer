@@ -7,7 +7,7 @@ use std::io::Read;
 
 use sha2::{Digest, Sha256};
 
-use crate::release::{Machine, System};
+use crate::release::{executable, Machine, System};
 
 pub const KTRS_VERSION: &str = "0.5.3";
 pub const KTFMT_VERSION: &str = "0.65";
@@ -42,6 +42,8 @@ impl Formatter {
 pub enum Packaging {
     /// A `.tar.gz` with the executable at `member`.
     TarGz { member: String },
+    /// Windows' `.zip`, the executable its file named `program`.
+    Zip { program: String },
     /// The program itself: ktfmt's jar, run by `java`.
     Jar,
 }
@@ -76,8 +78,9 @@ impl FormatterAsset {
 
     /// The program the server runs: the executable or the jar.
     pub fn program(&self) -> String {
-        let file = match self.packaging {
+        let file = match &self.packaging {
             Packaging::TarGz { .. } => self.formatter.name(),
+            Packaging::Zip { program } => program.as_str(),
             Packaging::Jar => self.file_name.as_str(),
         };
         format!("{}/{file}", self.directory())
@@ -98,6 +101,8 @@ impl FormatterAsset {
         match &self.packaging {
             Packaging::Jar => Ok(downloaded.to_vec()),
             Packaging::TarGz { member } => tar_member(downloaded, member)
+                .map_err(|error| format!("unpacking {}: {error}", self.file_name)),
+            Packaging::Zip { program } => zip_file_named(downloaded, program)
                 .map_err(|error| format!("unpacking {}: {error}", self.file_name)),
         }
     }
@@ -121,17 +126,42 @@ fn ktrs(system: System, machine: Machine) -> FormatterAsset {
             "x86_64-unknown-linux-musl",
             "80913a1e65f8821797d2c7fca3b1f82ca8d1b8c59cbc2e00e8024691608afe62",
         ),
+        (System::Windows, Machine::Aarch64) => (
+            "aarch64-pc-windows-msvc",
+            "119c241e28215e06933b600d2da915aec40e8fed41f6a77b2d86b818db2cd1f2",
+        ),
+        (System::Windows, Machine::X86_64) => (
+            "x86_64-pc-windows-msvc",
+            "6a252504bb146dda688b10058ce64ce98931e3c23e79a1e87e58c9fb119ebbb9",
+        ),
     };
     let stem = format!("ktrs-v{KTRS_VERSION}-{triple}");
-    let file_name = format!("{stem}.tar.gz");
+    let (file_name, packaging) = packed(&stem, Formatter::Ktrs, system);
     FormatterAsset {
         formatter: Formatter::Ktrs,
         url: format!("https://github.com/Hexay/ktrs/releases/download/v{KTRS_VERSION}/{file_name}"),
         file_name,
         sha256,
-        packaging: Packaging::TarGz {
-            member: format!("{stem}/ktrs"),
-        },
+        packaging,
+    }
+}
+
+/// The archive `stem` names on `system`, and where `formatter` is in it: a
+/// `.zip` on Windows, a `.tar.gz` elsewhere.
+fn packed(stem: &str, formatter: Formatter, system: System) -> (String, Packaging) {
+    match system {
+        System::Windows => (
+            format!("{stem}.zip"),
+            Packaging::Zip {
+                program: executable(formatter.name(), system),
+            },
+        ),
+        System::Mac | System::Linux => (
+            format!("{stem}.tar.gz"),
+            Packaging::TarGz {
+                member: format!("{stem}/{}", formatter.name()),
+            },
+        ),
     }
 }
 
@@ -147,21 +177,25 @@ fn ktfmt(system: System, machine: Machine) -> FormatterAsset {
             "linux-x86_64",
             "3684327b092db9b76fffcb9525decf73f8331ed17e00ce3232769c11cd36d352",
         )),
-        (System::Mac, Machine::X86_64) | (System::Linux, Machine::Aarch64) => None,
+        (System::Windows, Machine::X86_64) => Some((
+            "windows-x86_64",
+            "3286d659fa8df6a480e3b53ca4a30d9321c372286c46b8d74556b434189bee5f",
+        )),
+        (System::Mac, Machine::X86_64)
+        | (System::Linux, Machine::Aarch64)
+        | (System::Windows, Machine::Aarch64) => None,
     };
     let release = format!("https://github.com/facebook/ktfmt/releases/download/v{KTFMT_VERSION}");
     match native {
         Some((platform, sha256)) => {
             let stem = format!("ktfmt-{platform}-{KTFMT_VERSION}");
-            let file_name = format!("{stem}.tar.gz");
+            let (file_name, packaging) = packed(&stem, Formatter::Ktfmt, system);
             FormatterAsset {
                 formatter: Formatter::Ktfmt,
                 url: format!("{release}/{file_name}"),
                 file_name,
                 sha256,
-                packaging: Packaging::TarGz {
-                    member: format!("{stem}/ktfmt"),
-                },
+                packaging,
             }
         }
         None => {
@@ -175,6 +209,24 @@ fn ktfmt(system: System, machine: Machine) -> FormatterAsset {
             }
         }
     }
+}
+
+/// The file named `name` (in whatever directory) in the zip `packed`.
+fn zip_file_named(packed: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|error| error.to_string())?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        let entry_name = entry.name().rsplit(['/', '\\']).next().unwrap_or_default();
+        if entry.is_file() && entry_name == name {
+            let mut bytes = Vec::new();
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            return Ok(bytes);
+        }
+    }
+    Err(format!("no {name} in it"))
 }
 
 /// The file at `member` in the gzipped tar `packed`.
@@ -272,6 +324,59 @@ mod tests {
             .verified_program(&without_program)
             .unwrap_err();
         assert!(missing.contains("no ktrs-v0.5.3"), "{missing}");
+    }
+
+    fn zipped(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn windows_gets_each_formatters_zip_and_ktfmts_jar_on_arm() {
+        let ktrs = FormatterAsset::for_machine(Formatter::Ktrs, System::Windows, Machine::X86_64);
+        assert_eq!(
+            ktrs.url,
+            "https://github.com/Hexay/ktrs/releases/download/v0.5.3/ktrs-v0.5.3-x86_64-pc-windows-msvc.zip"
+        );
+        assert_eq!(
+            ktrs.packaging,
+            Packaging::Zip {
+                program: "ktrs.exe".to_owned()
+            }
+        );
+        assert_eq!(ktrs.program(), "ktrs-0.5.3/ktrs.exe");
+        let ktfmt = FormatterAsset::for_machine(Formatter::Ktfmt, System::Windows, Machine::X86_64);
+        assert_eq!(
+            ktfmt.url,
+            "https://github.com/facebook/ktfmt/releases/download/v0.65/ktfmt-windows-x86_64-0.65.zip"
+        );
+        let on_arm =
+            FormatterAsset::for_machine(Formatter::Ktfmt, System::Windows, Machine::Aarch64);
+        assert_eq!(on_arm.packaging, Packaging::Jar);
+    }
+
+    #[test]
+    fn a_windows_program_is_the_zips_file_of_its_name() {
+        let archive = zipped(&[
+            ("ktrs-v0.5.3-x86_64-pc-windows-msvc/README.md", b"read me"),
+            ("ktrs-v0.5.3-x86_64-pc-windows-msvc/ktrs.exe", b"MZ program"),
+        ]);
+        let pinned = FormatterAsset::for_machine(Formatter::Ktrs, System::Windows, Machine::X86_64);
+        let asset = with_sha256_of(pinned, &archive);
+        assert_eq!(asset.verified_program(&archive).unwrap(), b"MZ program");
+        let without = zipped(&[("README.md", b"read me")]);
+        let asset = with_sha256_of(asset, &without);
+        assert!(asset
+            .verified_program(&without)
+            .unwrap_err()
+            .contains("no ktrs.exe"));
     }
 
     #[test]

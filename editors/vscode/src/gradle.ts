@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import * as vscode from "vscode";
 
 import { RUN_TESTS_COMMAND, type TestRun } from "./debugging";
+import { pythonOn } from "./release";
 
 export const TASK_TYPE = "kotlin-gradle";
 
@@ -95,7 +96,7 @@ function gradleTask(
     definition.tests === undefined
       ? [definition.task, definition.path]
       : ["tests", definition.path, definition.tests];
-  const execution = new vscode.ProcessExecution("python3", ["-I", script, ...scriptArguments]);
+  const execution = new vscode.ProcessExecution(pythonOn(process.platform), ["-I", script, ...scriptArguments]);
   const task = new vscode.Task(definition, scope ?? vscode.TaskScope.Workspace, name, "kotlin-analyzer", execution, []);
   task.group = { build: vscode.TaskGroup.Build, clean: vscode.TaskGroup.Clean, test: vscode.TaskGroup.Test }[
     definition.task
@@ -106,7 +107,7 @@ function gradleTask(
 /** The projects holding `file`, nearest first; none outside a Gradle build. */
 async function projectsHolding(script: string, file: string): Promise<Project[]> {
   try {
-    const { stdout } = await promisify(execFile)("python3", ["-I", script, "projects", file]);
+    const { stdout } = await promisify(execFile)(pythonOn(process.platform), ["-I", script, "projects", file]);
     return JSON.parse(stdout) as Project[];
   } catch {
     return [];

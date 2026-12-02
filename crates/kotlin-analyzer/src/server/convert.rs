@@ -290,6 +290,8 @@ mod tests {
         assert_eq!(path_text_of("https://example.com/A.kt", unix), None);
     }
 
+    // A Unix path; Windows' have their own test above.
+    #[cfg(unix)]
     #[test]
     fn paths_and_uris_round_trip_with_spaces_and_cyrillic() {
         let path = Path::new("/Users/me/Мои проекты/A B.kt");

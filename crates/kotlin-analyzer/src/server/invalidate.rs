@@ -65,7 +65,14 @@ mod tests {
         let caches = project_caches(&cache, &[model], &[jar]);
         let shown: Vec<String> = caches
             .iter()
-            .map(|path| path.strip_prefix(&cache).unwrap().display().to_string())
+            // Spelled with `/` whatever the system's separator.
+            .map(|path| {
+                path.strip_prefix(&cache)
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            })
             .map(|path| {
                 // Hashes vary by platform: the name before its hash.
                 path.rsplit_once('-')

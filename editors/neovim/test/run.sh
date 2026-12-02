@@ -56,5 +56,6 @@ run() {
         "$neovim" --clean --headless --cmd "set runtimepath^=$plugin" \
         -l "$plugin/test/checks.lua" "$@"
 }
+run good targets
 run good downloads "$workspace"
 run tampered tampered

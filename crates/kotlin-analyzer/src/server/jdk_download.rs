@@ -1,8 +1,8 @@
 //! Downloading a JDK into `~/.jdks` when the machine has none
 //! (`docs/spec/jdk.md`): the questions asking which, and the download —
 //! found with the Foojay Disco API (Corretto: with Amazon's own latest
-//! addresses), fetched with `curl`, its SHA-256 checked, unpacked with
-//! `tar` and moved into place.
+//! addresses), fetched with `curl`, its SHA-256 checked, unpacked (a
+//! `.tar.gz` with `tar`, Windows' `.zip` in-process) and moved into place.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -209,13 +209,34 @@ struct Platform {
     architecture: &'static str,
     /// Linux's C library (`glibc`); `None` elsewhere.
     lib_c: Option<&'static str>,
+    /// How its JDKs come packed.
+    archive: ArchiveType,
+}
+
+/// How a JDK comes packed: a `.tar.gz` on macOS and Linux, a `.zip` on
+/// Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveType {
+    TarGz,
+    Zip,
+}
+
+impl ArchiveType {
+    /// As the Foojay API and file names write it.
+    fn extension(self) -> &'static str {
+        match self {
+            ArchiveType::TarGz => "tar.gz",
+            ArchiveType::Zip => "zip",
+        }
+    }
 }
 
 impl Platform {
     fn current() -> Option<Platform> {
-        let operating_system = match std::env::consts::OS {
-            "macos" => "macos",
-            "linux" => "linux",
+        let (operating_system, archive) = match std::env::consts::OS {
+            "macos" => ("macos", ArchiveType::TarGz),
+            "linux" => ("linux", ArchiveType::TarGz),
+            "windows" => ("windows", ArchiveType::Zip),
             _ => return None,
         };
         let architecture = match std::env::consts::ARCH {
@@ -228,22 +249,25 @@ impl Platform {
             operating_system,
             architecture,
             lib_c,
+            archive,
         })
     }
 }
 
 const FOOJAY_PACKAGES: &str = "https://api.foojay.io/disco/v3.0/packages";
 
-/// The query for the latest GA `.tar.gz` JDK of `vendor` and `release`.
+/// The query for the latest GA JDK of `vendor` and `release`, packed as
+/// the platform's are.
 fn packages_url(vendor: Vendor, release: u32, platform: Platform) -> String {
     let mut url = format!(
         "{FOOJAY_PACKAGES}?version={release}&distribution={}&architecture={}\
-         &operating_system={}&archive_type=tar.gz&package_type=jdk\
+         &operating_system={}&archive_type={}&package_type=jdk\
          &release_status=ga&latest=available&javafx_bundled=false\
          &directly_downloadable=true",
         vendor.name(),
         platform.architecture,
         platform.operating_system,
+        platform.archive.extension(),
     );
     if let Some(lib_c) = platform.lib_c {
         url.push_str("&lib_c_type=");
@@ -491,7 +515,14 @@ pub(crate) fn install(
         report(message, percentage);
     })?;
     report(format!("Checking and unpacking {label}"), None);
-    install_archive(&downloaded, &checksum, jdks, &name, &staging)
+    install_archive(
+        &downloaded,
+        platform.archive,
+        &checksum,
+        jdks,
+        &name,
+        &staging,
+    )
 }
 
 /// A JDK package found: where it downloads from, its version, its size
@@ -540,7 +571,7 @@ fn from_foojay(vendor: Vendor, release: u32, platform: Platform) -> Result<Found
 fn latest_corretto(release: u32, platform: Platform) -> Result<FoundJdk, Failure> {
     let file = corretto_file(release, platform);
     let url = redirect_of(&format!("{CORRETTO_DOWNLOADS}/latest/{file}"))?;
-    let (filename, java_version) = corretto_archive(&url).ok_or_else(|| {
+    let (filename, java_version) = corretto_archive(&url, platform.archive).ok_or_else(|| {
         Failure::new(
             FailureKind::Lookup,
             format!("Corretto's latest {release} isn't an archive: {url}"),
@@ -566,20 +597,25 @@ fn latest_corretto(release: u32, platform: Platform) -> Result<FoundJdk, Failure
 
 const CORRETTO_DOWNLOADS: &str = "https://corretto.aws/downloads";
 
-/// Amazon's name of Corretto's latest archive: `amazon-corretto-21-aarch64-macos-jdk.tar.gz`.
+/// Amazon's name of Corretto's latest archive:
+/// `amazon-corretto-21-aarch64-macos-jdk.tar.gz`, `…-x64-windows-jdk.zip`.
 fn corretto_file(release: u32, platform: Platform) -> String {
     format!(
-        "amazon-corretto-{release}-{}-{}-jdk.tar.gz",
-        platform.architecture, platform.operating_system
+        "amazon-corretto-{release}-{}-{}-jdk.{}",
+        platform.architecture,
+        platform.operating_system,
+        platform.archive.extension()
     )
 }
 
 /// The file name and version of a Corretto download address
-/// (`…/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-macosx-aarch64.tar.gz`).
-fn corretto_archive(url: &str) -> Option<(String, String)> {
+/// (`…/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-macosx-aarch64.tar.gz`),
+/// packed as `archive` says.
+fn corretto_archive(url: &str, archive: ArchiveType) -> Option<(String, String)> {
     let rest = url.strip_prefix(&format!("{CORRETTO_DOWNLOADS}/resources/"))?;
     let (version, filename) = rest.split_once('/')?;
-    let is_plain_name = filename.ends_with(".tar.gz") && !filename.contains(['/', '\\']);
+    let suffix = format!(".{}", archive.extension());
+    let is_plain_name = filename.ends_with(&suffix) && !filename.contains(['/', '\\']);
     let is_version = !version.is_empty()
         && version
             .chars()
@@ -640,6 +676,7 @@ impl Drop for Staging {
 /// the JDK it holds to `jdks/name`.
 fn install_archive(
     archive: &Path,
+    archive_type: ArchiveType,
     checksum: &str,
     jdks: &Path,
     name: &str,
@@ -660,21 +697,9 @@ fn install_archive(
     let unpacked = staging.directory.join("unpacked");
     std::fs::create_dir_all(&unpacked)
         .map_err(|error| Failure::new(FailureKind::Install, error.to_string()))?;
-    let output = Command::new("tar")
-        .arg("-xzf")
-        .arg(archive)
-        .arg("-C")
-        .arg(&unpacked)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            Failure::new(FailureKind::CannotRun, format!("cannot run tar: {error}"))
-        })?;
-    if !output.status.success() {
-        return Err(Failure::new(
-            FailureKind::Unpack,
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
+    match archive_type {
+        ArchiveType::TarGz => untar(archive, &unpacked)?,
+        ArchiveType::Zip => unzip(archive, &unpacked)?,
     }
     let top = single_directory(&unpacked)
         .filter(|top| jdk_home_in(top).is_some())
@@ -702,6 +727,68 @@ fn install_archive(
         name: name.to_owned(),
         already_there: false,
     })
+}
+
+/// Unpacks the `.tar.gz` `archive` into `directory` with `tar`.
+fn untar(archive: &Path, directory: &Path) -> Result<(), Failure> {
+    let output = Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(directory)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            Failure::new(FailureKind::CannotRun, format!("cannot run tar: {error}"))
+        })?;
+    if !output.status.success() {
+        return Err(Failure::new(
+            FailureKind::Unpack,
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Unpacks the `.zip` `archive` into `directory`, in-process: Windows'
+/// `tar` may be Git's, which reads no zip. An entry whose path would leave
+/// the directory unpacks nothing.
+fn unzip(archive: &Path, directory: &Path) -> Result<(), Failure> {
+    let unpack_failure = |error: &dyn std::fmt::Display| {
+        Failure::new(
+            FailureKind::Unpack,
+            format!("{}: {error}", archive.display()),
+        )
+    };
+    let file = std::fs::File::open(archive).map_err(|error| unpack_failure(&error))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|error| unpack_failure(&error))?;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|error| unpack_failure(&error))?;
+        let Some(relative) = entry.enclosed_name() else {
+            return Err(unpack_failure(&format!(
+                "an entry outside the archive: {}",
+                entry.name()
+            )));
+        };
+        let target = directory.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|error| unpack_failure(&error))?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| unpack_failure(&error))?;
+        }
+        let mut written = std::fs::File::create(&target).map_err(|error| unpack_failure(&error))?;
+        std::io::copy(&mut entry, &mut written).map_err(|error| unpack_failure(&error))?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
+        }
+    }
+    Ok(())
 }
 
 /// The one directory `directory` holds, macOS's `._` files aside.
@@ -938,6 +1025,7 @@ mod tests {
             operating_system: "linux",
             architecture: "x64",
             lib_c: Some("glibc"),
+            archive: ArchiveType::TarGz,
         };
         let url = packages_url(Vendor::GraalVmCommunity, 21, linux);
         assert!(url.starts_with(FOOJAY_PACKAGES), "{url}");
@@ -1039,11 +1127,112 @@ mod tests {
     }
 
     #[test]
+    fn windows_jdks_come_as_zips() {
+        let windows = Platform {
+            operating_system: "windows",
+            architecture: "x64",
+            lib_c: None,
+            archive: ArchiveType::Zip,
+        };
+        let url = packages_url(Vendor::Temurin, 21, windows);
+        assert!(url.contains("operating_system=windows"), "{url}");
+        assert!(url.contains("archive_type=zip"), "{url}");
+        assert!(!url.contains("lib_c_type"), "{url}");
+        assert_eq!(
+            corretto_file(21, windows),
+            "amazon-corretto-21-x64-windows-jdk.zip"
+        );
+        let latest = "https://corretto.aws/downloads/resources/21.0.5.11.1/amazon-corretto-21.0.5.11.1-windows-x64-jdk.zip";
+        assert_eq!(
+            corretto_archive(latest, ArchiveType::Zip),
+            Some((
+                "amazon-corretto-21.0.5.11.1-windows-x64-jdk.zip".to_owned(),
+                "21.0.5.11.1".to_owned()
+            ))
+        );
+        assert_eq!(
+            corretto_archive(latest, ArchiveType::TarGz),
+            None,
+            "not this platform's"
+        );
+    }
+
+    /// A `.zip` of a fake Windows JDK under `top`, and `extra` entries.
+    fn fake_jdk_zip(directory: &Path, top: &str, extra: &[&str]) -> PathBuf {
+        use std::io::Write;
+        std::fs::create_dir_all(directory).unwrap();
+        let archive = directory.join("jdk.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let java = format!("{top}/bin/{}", project_model::jdk::JAVA_EXECUTABLE);
+        for (name, contents) in [
+            (java.as_str(), ""),
+            (&format!("{top}/release"), "JAVA_VERSION=\"21.0.5\"\n"),
+        ]
+        .into_iter()
+        .chain(extra.iter().map(|name| (*name, "")))
+        {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(contents.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        archive
+    }
+
+    #[test]
+    fn a_zipped_jdk_is_unpacked_into_place_and_one_leaving_its_directory_is_refused() {
+        let directory = scratch("zip");
+        let jdks = directory.join(".jdks");
+        let archive = fake_jdk_zip(&directory.join("good"), "jdk-21.0.5+11", &[]);
+        let checksum = file_sha256(&archive).unwrap();
+        let installed = {
+            let staging = Staging::new(&jdks, "temurin-21.0.5").unwrap();
+            install_archive(
+                &archive,
+                ArchiveType::Zip,
+                &checksum,
+                &jdks,
+                "temurin-21.0.5",
+                &staging,
+            )
+            .unwrap()
+        };
+        assert_eq!(installed.home, jdks.join("temurin-21.0.5"));
+        assert!(
+            installed
+                .home
+                .join("bin")
+                .join(project_model::jdk::JAVA_EXECUTABLE)
+                .is_file()
+        );
+
+        let escaping = fake_jdk_zip(&directory.join("bad"), "jdk-21.0.5+11", &["../../outside"]);
+        let checksum = file_sha256(&escaping).unwrap();
+        let refused = {
+            let staging = Staging::new(&jdks, "zulu-21.0.5").unwrap();
+            install_archive(
+                &escaping,
+                ArchiveType::Zip,
+                &checksum,
+                &jdks,
+                "zulu-21.0.5",
+                &staging,
+            )
+            .unwrap_err()
+        };
+        assert_eq!(refused.kind, FailureKind::Unpack);
+        assert!(!directory.join("outside").exists());
+        assert!(!jdks.join("zulu-21.0.5").exists());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn correttos_latest_is_read_from_amazons_addresses() {
         let platform = Platform {
             operating_system: "macos",
             architecture: "aarch64",
             lib_c: None,
+            archive: ArchiveType::TarGz,
         };
         assert_eq!(
             corretto_file(21, platform),
@@ -1051,7 +1240,8 @@ mod tests {
         );
         assert_eq!(
             corretto_archive(
-                "https://corretto.aws/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-macosx-aarch64.tar.gz"
+                "https://corretto.aws/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-macosx-aarch64.tar.gz",
+                ArchiveType::TarGz
             ),
             Some((
                 "amazon-corretto-21.0.13.1.2-macosx-aarch64.tar.gz".to_owned(),
@@ -1060,11 +1250,17 @@ mod tests {
         );
         // Elsewhere, or not an archive: not Corretto's.
         assert_eq!(
-            corretto_archive("https://example.com/downloads/resources/21/jdk.tar.gz"),
+            corretto_archive(
+                "https://example.com/downloads/resources/21/jdk.tar.gz",
+                ArchiveType::TarGz
+            ),
             None
         );
         assert_eq!(
-            corretto_archive("https://corretto.aws/downloads/resources/21.0.13/x/../jdk.tar.gz"),
+            corretto_archive(
+                "https://corretto.aws/downloads/resources/21.0.13/x/../jdk.tar.gz",
+                ArchiveType::TarGz
+            ),
             None
         );
     }
@@ -1092,6 +1288,7 @@ mod tests {
     }
 
     /// A `.tar.gz` of a fake JDK under `top` (`bundle`: as a macOS bundle).
+    #[cfg(unix)]
     fn fake_jdk_archive(directory: &Path, top: &str, bundle: bool) -> PathBuf {
         let source = directory.join("source");
         let home = if bundle {
@@ -1115,6 +1312,8 @@ mod tests {
         archive
     }
 
+    // The archive is made with `tar`.
+    #[cfg(unix)]
     #[test]
     fn a_checked_archive_is_unpacked_into_place_and_nothing_else_is_left() {
         let directory = scratch("install");
@@ -1123,7 +1322,15 @@ mod tests {
         let checksum = file_sha256(&archive).unwrap();
         let installed = {
             let staging = Staging::new(&jdks, "temurin-21.0.5").unwrap();
-            install_archive(&archive, &checksum, &jdks, "temurin-21.0.5", &staging).unwrap()
+            install_archive(
+                &archive,
+                ArchiveType::TarGz,
+                &checksum,
+                &jdks,
+                "temurin-21.0.5",
+                &staging,
+            )
+            .unwrap()
         };
         assert_eq!(
             installed,
@@ -1142,6 +1349,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    // The archives are made with `tar`.
+    #[cfg(unix)]
     #[test]
     fn a_wrong_checksum_or_an_archive_without_a_jdk_installs_nothing() {
         let directory = scratch("refused");
@@ -1150,7 +1359,15 @@ mod tests {
         let wrong = "0".repeat(64);
         let mismatch = {
             let staging = Staging::new(&jdks, "zulu-21.0.5").unwrap();
-            install_archive(&archive, &wrong, &jdks, "zulu-21.0.5", &staging).unwrap_err()
+            install_archive(
+                &archive,
+                ArchiveType::TarGz,
+                &wrong,
+                &jdks,
+                "zulu-21.0.5",
+                &staging,
+            )
+            .unwrap_err()
         };
         assert_eq!(mismatch.kind, FailureKind::ChecksumMismatch);
 
@@ -1169,7 +1386,15 @@ mod tests {
         let checksum = file_sha256(&not_a_jdk).unwrap();
         let no_jdk = {
             let staging = Staging::new(&jdks, "zulu-21.0.5").unwrap();
-            install_archive(&not_a_jdk, &checksum, &jdks, "zulu-21.0.5", &staging).unwrap_err()
+            install_archive(
+                &not_a_jdk,
+                ArchiveType::TarGz,
+                &checksum,
+                &jdks,
+                "zulu-21.0.5",
+                &staging,
+            )
+            .unwrap_err()
         };
         assert_eq!(no_jdk.kind, FailureKind::NoJdkInArchive);
         let left = std::fs::read_dir(&jdks).unwrap().count();

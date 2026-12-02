@@ -197,7 +197,31 @@ local function tampered()
   end)
 end
 
-if scenario == "downloads" then
+--- The release each system gets, asked without that system.
+local function targets()
+  local release = require("kotlin_analyzer.release")
+  check("each system gets its release; Windows on any machine the x64 one", function()
+    local cases = {
+      { { sysname = "Darwin", machine = "arm64" }, "aarch64-apple-darwin" },
+      { { sysname = "Linux", machine = "x86_64" }, "x86_64-unknown-linux-gnu" },
+      { { sysname = "Windows_NT", machine = "x86_64" }, "x86_64-pc-windows-msvc" },
+      { { sysname = "Windows_NT", machine = "arm64" }, "x86_64-pc-windows-msvc" },
+    }
+    for _, case in ipairs(cases) do
+      local triple, reason = release.target(case[1])
+      assert(triple == case[2], vim.inspect(case) .. " gave " .. tostring(triple) .. " " .. tostring(reason))
+    end
+    assert(release.target({ sysname = "FreeBSD", machine = "x86_64" }) == nil)
+  end)
+  check("Windows' programs end in .exe", function()
+    assert(release.executable("kotlin-analyzer", true) == "kotlin-analyzer.exe")
+    assert(release.executable("kotlin-analyzer", false) == "kotlin-analyzer")
+  end)
+end
+
+if scenario == "targets" then
+  targets()
+elseif scenario == "downloads" then
   downloads()
 elseif scenario == "tampered" then
   tampered()

@@ -22,6 +22,7 @@ const DOWNLOADS: &str = match option_env!("KOTLIN_ANALYZER_DOWNLOADS") {
 pub enum System {
     Mac,
     Linux,
+    Windows,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,13 +49,16 @@ impl Asset {
     }
 
     pub fn triple(&self) -> String {
-        let machine = match self.machine {
-            Machine::Aarch64 => "aarch64",
-            Machine::X86_64 => "x86_64",
+        let machine = match (self.system, self.machine) {
+            // Windows on ARM runs the x64 build, emulated: there's no ARM one.
+            (System::Windows, _) => "x86_64",
+            (_, Machine::Aarch64) => "aarch64",
+            (_, Machine::X86_64) => "x86_64",
         };
         let system = match self.system {
             System::Mac => "apple-darwin",
             System::Linux => "unknown-linux-gnu",
+            System::Windows => "pc-windows-msvc",
         };
         format!("{machine}-{system}")
     }
@@ -78,7 +82,19 @@ impl Asset {
     }
 
     pub fn binary(&self) -> String {
-        format!("{}/kotlin-analyzer", self.directory())
+        format!(
+            "{}/{}",
+            self.directory(),
+            executable("kotlin-analyzer", self.system)
+        )
+    }
+}
+
+/// A program's file name on `system`: `name.exe` on Windows.
+pub fn executable(name: &str, system: System) -> String {
+    match system {
+        System::Windows => format!("{name}.exe"),
+        System::Mac | System::Linux => name.to_owned(),
     }
 }
 
@@ -141,6 +157,26 @@ mod tests {
         );
         let linux = Asset::for_machine(System::Linux, Machine::X86_64);
         assert_eq!(linux.triple(), "x86_64-unknown-linux-gnu");
+    }
+
+    #[test]
+    fn windows_gets_the_x64_build_on_any_machine_and_an_exe() {
+        for machine in [Machine::X86_64, Machine::Aarch64] {
+            let asset = Asset::for_machine(System::Windows, machine);
+            assert_eq!(asset.triple(), "x86_64-pc-windows-msvc");
+            assert_eq!(
+                asset.file_name(),
+                "kotlin-analyzer-x86_64-pc-windows-msvc.gz"
+            );
+            assert_eq!(
+                asset.binary(),
+                format!("kotlin-analyzer-{SERVER_VERSION}/kotlin-analyzer.exe")
+            );
+        }
+        assert_eq!(
+            Asset::for_machine(System::Linux, Machine::Aarch64).binary(),
+            format!("kotlin-analyzer-{SERVER_VERSION}/kotlin-analyzer")
+        );
     }
 
     #[test]

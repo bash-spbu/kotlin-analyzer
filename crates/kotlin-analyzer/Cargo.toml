@@ -35,6 +35,7 @@ walkdir.workspace = true
 memory-stats.workspace = true
 rustc-hash.workspace = true
 sha2.workspace = true
+zip.workspace = true
 # The profiling build (`memory-profile`): Salsa's span around each query
 # tells the allocator which query it counts for.
 salsa = { workspace = true, optional = true }
@@ -48,7 +49,6 @@ uds_windows.workspace = true
 memory-profile = ["dep:salsa", "salsa/detailed-trace", "dep:tracing", "dep:backtrace"]
 
 [dev-dependencies]
-zip.workspace = true
 
 [lints]
 workspace = true

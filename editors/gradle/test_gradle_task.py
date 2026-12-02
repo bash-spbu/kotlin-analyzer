@@ -572,5 +572,28 @@ class ProfilerReleaseTest(unittest.TestCase):
         self.assertEqual(self.gradle_task.with_java({"PATH": ""}), {"PATH": ""})
 
 
+class WindowsTest(unittest.TestCase):
+    """What differs on Windows, asked of each function for that system."""
+
+    def test_the_wrapper_and_java_are_windows_programs_there(self) -> None:
+        import gradle_task
+
+        self.assertEqual(gradle_task.wrapper_name("win32"), "gradlew.bat")
+        self.assertEqual(gradle_task.wrapper_name("linux"), "gradlew")
+        self.assertEqual(gradle_task.java_name("win32"), "java.exe")
+        self.assertEqual(gradle_task.java_name("darwin"), "java")
+
+    def test_a_page_opens_with_start_there(self) -> None:
+        import gradle_task
+
+        page = Path("profiles") / "cpu.html"
+        self.assertEqual(
+            gradle_task.open_command({}, page, "win32"), ["cmd", "/c", "start", "", str(page)]
+        )
+        self.assertEqual(gradle_task.open_command({}, page, "darwin"), ["open", str(page)])
+        chosen = {"KOTLIN_ANALYZER_OPEN_WITH": "firefox"}
+        self.assertEqual(gradle_task.open_command(chosen, page, "win32"), ["firefox", str(page)])
+
+
 if __name__ == "__main__":
     unittest.main()

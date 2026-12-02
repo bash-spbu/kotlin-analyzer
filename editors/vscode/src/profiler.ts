@@ -10,6 +10,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import type { TestRun } from "./debugging";
+import { pythonOn } from "./release";
 import {
   DEFAULT_SETTINGS,
   PROFILE_TASK_COMMAND,
@@ -66,7 +67,7 @@ function configuredTask(script: string, task: vscode.Task): vscode.Task {
     KOTLIN_ANALYZER_PROFILER_OPTIONS: settings.options,
     ...(definition.tests === undefined ? { KOTLIN_ANALYZER_PROFILED_TASK: definition.task ?? "run" } : {}),
   };
-  const execution = new vscode.ProcessExecution("python3", ["-I", script, ...scriptArguments], { env: environment });
+  const execution = new vscode.ProcessExecution(pythonOn(process.platform), ["-I", script, ...scriptArguments], { env: environment });
   return new vscode.Task(definition, task.scope ?? vscode.TaskScope.Workspace, task.name, "kotlin-analyzer", execution, []);
 }
 
@@ -156,7 +157,7 @@ async function profile(
 ): Promise<void> {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "kotlin-analyzer-profile-"));
   const resultFile = path.join(scratch, "result.json");
-  const execution = new vscode.ProcessExecution("python3", ["-I", script, ...scriptArguments], {
+  const execution = new vscode.ProcessExecution(pythonOn(process.platform), ["-I", script, ...scriptArguments], {
     env: profileEnvironment(settings, resultFile, gradleTask),
   });
   const definition = {

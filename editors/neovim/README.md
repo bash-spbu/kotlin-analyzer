@@ -47,8 +47,10 @@ require("kotlin_analyzer").setup()
 
 If none of these exists, it downloads that release from GitHub, checks its
 SHA-256, and starts the server once the download is done. Downloading needs
-`curl`, `gzip` and `shasum`/`sha256sum`. Releases exist for macOS and Linux
-on arm64 and x86_64. Elsewhere, build the server with
+`curl`, `gzip` and `shasum`/`sha256sum` (on Windows `curl`, PowerShell and
+`certutil`, which it comes with). Releases exist for macOS and Linux on
+arm64 and x86_64, and for Windows on x64 (Windows on ARM runs it emulated;
+`:KotlinGradle` needs `python` there). Elsewhere, build the server with
 `cargo install --path crates/kotlin-analyzer`.
 
 The server already on the `PATH` is enough without `setup()`: the plugin's

@@ -12,7 +12,8 @@ The plugin runs `kotlin-analyzer` from the `PATH`. Install the server first
 curl -fsSL https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.sh | sh
 ```
 
-or build it: `cargo install --git https://github.com/bash-spbu/kotlin-analyzer kotlin-analyzer`.
+(on Windows, `irm https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.ps1 | iex`
+in PowerShell), or build it: `cargo install --git https://github.com/bash-spbu/kotlin-analyzer kotlin-analyzer`.
 
 Then add this repository as a marketplace and install the plugin:
 

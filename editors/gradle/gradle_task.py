@@ -63,6 +63,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+def wrapper_name(system: str = sys.platform) -> str:
+    """The Gradle wrapper a build's root holds: Windows runs its batch file."""
+    return "gradlew.bat" if system == "win32" else "gradlew"
+
+
+def java_name(system: str = sys.platform) -> str:
+    """The Java launcher's file name in a JDK's bin and on the PATH."""
+    return "java.exe" if system == "win32" else "java"
+
+
 BUILD_SCRIPTS = ("build.gradle.kts", "build.gradle")
 SETTINGS_SCRIPTS = ("settings.gradle.kts", "settings.gradle")
 TASKS = (
@@ -150,9 +160,10 @@ def find_build(path: Path) -> Build:
         root = projects[-1]
     if root is None:
         raise NotABuild(f"{path} isn't in a Gradle build")
-    wrapper = root / "gradlew"
+    wrapper = root / wrapper_name()
     if wrapper.is_file() and os.access(wrapper, os.X_OK):
-        return Build(root, projects, str(wrapper), "./gradlew")
+        shown = wrapper.name if sys.platform == "win32" else f"./{wrapper.name}"
+        return Build(root, projects, str(wrapper), shown)
     installed = shutil.which("gradle")
     if installed is not None:
         return Build(root, projects, installed, "gradle")
@@ -163,7 +174,12 @@ def run(build: Build, arguments: list[str]) -> None:
     """Replaces this process with Gradle in the build's root."""
     print("> " + " ".join([build.shown_gradle, *arguments]), flush=True)
     os.chdir(build.root)
-    os.execve(build.gradle, [build.gradle, *arguments], with_java(dict(os.environ)))
+    environment = with_java(dict(os.environ))
+    if sys.platform == "win32":
+        # Windows' exec starts another process and ends this one: the
+        # editor would see the task end before Gradle does.
+        sys.exit(subprocess.call([build.gradle, *arguments], env=environment))
+    os.execve(build.gradle, [build.gradle, *arguments], environment)
 
 
 # Java
@@ -173,7 +189,7 @@ def runs_java(environment: dict[str, str]) -> bool:
     """Whether JAVA_HOME or `java` on the PATH runs a JDK. macOS's
     /usr/bin/java is a stub that runs one only when one is installed."""
     java_home = environment.get("JAVA_HOME", "")
-    if java_home and (Path(java_home) / "bin" / "java").is_file():
+    if java_home and (Path(java_home) / "bin" / java_name()).is_file():
         return True
     on_path = shutil.which("java", path=environment.get("PATH", ""))
     if on_path is None:
@@ -195,7 +211,7 @@ def runs_java(environment: dict[str, str]) -> bool:
 def jdk_home_in(directory: Path) -> Optional[Path]:
     """The JDK home in `directory`: itself, or its macOS bundle's Contents/Home."""
     for home in (directory, directory / "Contents" / "Home"):
-        if (home / "bin" / "java").is_file():
+        if (home / "bin" / java_name()).is_file():
             return home
     return None
 
@@ -529,13 +545,18 @@ def flame_graph_commands(
     return commands
 
 
-def open_command(environment: dict[str, str], page: Path) -> Optional[list[str]]:
+def open_command(
+    environment: dict[str, str], page: Path, system: str = sys.platform
+) -> Optional[list[str]]:
     """How a page opens: KOTLIN_ANALYZER_OPEN_WITH, else the default browser."""
     chosen = environment.get("KOTLIN_ANALYZER_OPEN_WITH")
     if chosen:
         return [chosen, str(page)]
-    if sys.platform == "darwin":
+    if system == "darwin":
         return ["open", str(page)]
+    if system == "win32":
+        # `start`'s first quoted argument is a window title: an empty one.
+        return ["cmd", "/c", "start", "", str(page)]
     if shutil.which("xdg-open", path=environment.get("PATH", "")):
         return ["xdg-open", str(page)]
     return None

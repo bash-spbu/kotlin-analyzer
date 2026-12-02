@@ -49,7 +49,8 @@ startup (the code action and the command stay).
 
 The package is found with the Foojay Disco API (`api.foojay.io`, the index
 Gradle's toolchains use): the latest GA JDK of that vendor and version for
-this OS and architecture (glibc on Linux), a `.tar.gz`, without JavaFX. Its
+this OS and architecture (glibc on Linux), a `.tar.gz` (on Windows a
+`.zip`), without JavaFX. Its
 SHA-256 is the one the API gives, else the file it links to, else — for a
 GitHub release's asset (Liberica's, whose API checksum is a SHA-1) — the
 digest GitHub's API records of it; a package without one isn't installed.
@@ -57,8 +58,10 @@ Corretto, which the API gives no checksum for, comes from Amazon's own
 addresses instead: the archive `corretto.aws/downloads/latest/…` redirects
 to, checked against `…/latest_sha256/…` (a release between the two leaves
 them disagreeing: nothing is installed). It is downloaded from the vendor's
-own address with `curl` (HTTPS only), checked, and unpacked with `tar`
-beside the others, then moved into place: `~/.jdks/<vendor>-<version>`
+own address with `curl` (HTTPS only), checked, and unpacked — a
+`.tar.gz` with `tar`, a `.zip` by the server itself, refusing an entry
+that would leave its directory — beside the others, then moved into
+place: `~/.jdks/<vendor>-<version>` (`%USERPROFILE%\.jdks\…` on Windows)
 (`temurin-21.0.13.1`, `corretto-21.0.13.1.2`, `openjdk-25.0.2`), as
 IntelliJ names it. A JDK already there is used as it is. Nothing is left behind when
 any step fails: the download, the checksum, unpacking, or an archive without

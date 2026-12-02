@@ -49,8 +49,10 @@ The server binary is found in this order:
    first use. Its SHA-256 is checked and it is kept in the extension's
    storage.
 
-Releases exist for macOS and Linux on arm64 and x86_64. Elsewhere, build
-the server with `cargo install --path crates/kotlin-analyzer` and set
+Releases exist for macOS and Linux on arm64 and x86_64, and for Windows on
+x64 (Windows on ARM runs it emulated; the Gradle tasks need `python` on the
+`PATH`, and profiling isn't available there). Elsewhere, build the server
+with `cargo install --path crates/kotlin-analyzer` and set
 `kotlin-analyzer.server.path`.
 
 *Format Document* (and `editor.formatOnSave`) runs a formatter through the

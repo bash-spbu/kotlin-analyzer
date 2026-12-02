@@ -14,7 +14,9 @@ The script does two things:
 
 1. If `kotlin-analyzer` isn't on the `PATH`, it installs the latest release
    into `~/.local/bin`. See `editors/install-server.sh`: macOS and Linux,
-   arm64 and x86_64, with the SHA-256 checked.
+   arm64 and x86_64, with the SHA-256 checked. On Windows, install the
+   server with `editors/install-server.ps1` instead (see the main README)
+   and add `languages.toml` to `%APPDATA%\helix\languages.toml` by hand.
 2. It appends [`languages.toml`](languages.toml) to
    `~/.config/helix/languages.toml`. If that file already configures Kotlin,
    Java or kotlin-analyzer, it changes nothing and asks you to merge by hand.

@@ -486,7 +486,8 @@ fn install_formatter(asset: &FormatterAsset) -> Result<()> {
     std::fs::write(asset.program(), program).map_err(|error| error.to_string())?;
     match asset.packaging {
         Packaging::TarGz { .. } => zed::make_file_executable(&asset.program()),
-        Packaging::Jar => Ok(()),
+        // Windows runs any `.exe`; a jar runs with `java`.
+        Packaging::Zip { .. } | Packaging::Jar => Ok(()),
     }
 }
 
@@ -500,7 +501,7 @@ fn this_machine() -> Result<(System, Machine)> {
     let system = match os {
         Os::Mac => System::Mac,
         Os::Linux => System::Linux,
-        Os::Windows => return Err(no_release("Windows")),
+        Os::Windows => System::Windows,
     };
     let machine = match architecture {
         Architecture::Aarch64 => Machine::Aarch64,

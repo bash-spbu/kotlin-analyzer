@@ -14,6 +14,7 @@ import {
   download,
   installedBinary,
   onPath,
+  pythonOn,
   targetOf,
 } from "../../src/release";
 
@@ -23,11 +24,24 @@ describe("targetOf", () => {
     assert.deepEqual(targetOf("darwin", "x64"), { kind: "supported", triple: "x86_64-apple-darwin" });
     assert.deepEqual(targetOf("linux", "x64"), { kind: "supported", triple: "x86_64-unknown-linux-gnu" });
     assert.deepEqual(targetOf("linux", "arm64"), { kind: "supported", triple: "aarch64-unknown-linux-gnu" });
+    assert.deepEqual(targetOf("win32", "x64"), { kind: "supported", triple: "x86_64-pc-windows-msvc" });
+  });
+
+  it("gives Windows on ARM the x64 build, which it runs emulated", () => {
+    assert.deepEqual(targetOf("win32", "arm64"), { kind: "supported", triple: "x86_64-pc-windows-msvc" });
   });
 
   it("refuses what has no release", () => {
-    assert.equal(targetOf("win32", "x64").kind, "unsupported");
+    assert.equal(targetOf("freebsd", "x64").kind, "unsupported");
     assert.equal(targetOf("linux", "ia32").kind, "unsupported");
+  });
+});
+
+describe("pythonOn", () => {
+  it("is python on Windows, which has no python3", () => {
+    assert.equal(pythonOn("win32"), "python");
+    assert.equal(pythonOn("darwin"), "python3");
+    assert.equal(pythonOn("linux"), "python3");
   });
 });
 
@@ -37,7 +51,14 @@ describe("assetUrl and installedBinary", () => {
       assetUrl("https://example.test/releases/download", "0.4.2", "aarch64-apple-darwin"),
       "https://example.test/releases/download/v0.4.2/kotlin-analyzer-aarch64-apple-darwin.gz",
     );
-    assert.equal(installedBinary("/storage", "0.4.2"), path.join("/storage", "server", "0.4.2", "kotlin-analyzer"));
+    assert.equal(
+      installedBinary("/storage", "0.4.2", "linux"),
+      path.join("/storage", "server", "0.4.2", "kotlin-analyzer"),
+    );
+    assert.equal(
+      installedBinary("/storage", "0.4.2", "win32"),
+      path.join("/storage", "server", "0.4.2", "kotlin-analyzer.exe"),
+    );
   });
 });
 

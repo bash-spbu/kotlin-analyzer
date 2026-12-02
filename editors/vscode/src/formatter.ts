@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 
 import { ChecksumMismatch, fetchBytes } from "./release";
 
@@ -31,6 +31,8 @@ export function formatterOf(setting: string | undefined): Formatter | undefined 
 /** How a download holds the program. */
 export type Packaging =
   | { kind: "tar.gz"; member: string }
+  /** Windows' builds: the program is the archive's file named `program`. */
+  | { kind: "zip"; program: string }
   /** The program itself: ktfmt's jar, which the server runs with `java`. */
   | { kind: "jar" };
 
@@ -48,12 +50,15 @@ const KTRS_CHECKSUMS: Record<string, string> = {
   "x86_64-apple-darwin": "59c5931f05893686b9f4b7c63313a5ec78d4c16e6e3fd2204a248ceb31017bd8",
   "aarch64-unknown-linux-musl": "2e52c6c85a1800f4ca20651abd7e9ff2d67ebe7041dd5b2355028af629ef745d",
   "x86_64-unknown-linux-musl": "80913a1e65f8821797d2c7fca3b1f82ca8d1b8c59cbc2e00e8024691608afe62",
+  "aarch64-pc-windows-msvc": "119c241e28215e06933b600d2da915aec40e8fed41f6a77b2d86b818db2cd1f2",
+  "x86_64-pc-windows-msvc": "6a252504bb146dda688b10058ce64ce98931e3c23e79a1e87e58c9fb119ebbb9",
 };
 
 /** ktfmt's native builds; elsewhere, its jar. */
 const KTFMT_NATIVE_CHECKSUMS: Record<string, string> = {
   "macos-aarch64": "d10ec46dadc4ae19e5b8ddc72d10ce45e5be35d632ce9e73c9b8a59d2147fb85",
   "linux-x86_64": "3684327b092db9b76fffcb9525decf73f8331ed17e00ce3232769c11cd36d352",
+  "windows-x86_64": "3286d659fa8df6a480e3b53ca4a30d9321c372286c46b8d74556b434189bee5f",
 };
 const KTFMT_JAR_CHECKSUM = "aba9753b6ab387926179ab7318ba8e0c33dad483ebc72f633e79522265b15214";
 
@@ -66,7 +71,9 @@ export function formatterAsset(
   const systems: Partial<Record<NodeJS.Platform, { ktrs: string; ktfmt: string }>> = {
     darwin: { ktrs: "apple-darwin", ktfmt: "macos" },
     linux: { ktrs: "unknown-linux-musl", ktfmt: "linux" },
+    win32: { ktrs: "pc-windows-msvc", ktfmt: "windows" },
   };
+  const isWindows = platform === "win32";
   const machines: Record<string, string> = { arm64: "aarch64", x64: "x86_64" };
   const system = systems[platform];
   const machine = machines[architecture];
@@ -76,13 +83,16 @@ export function formatterAsset(
   if (formatter === "ktrs") {
     const triple = `${machine}-${system.ktrs}`;
     const stem = `ktrs-v${KTRS_VERSION}-${triple}`;
-    const fileName = `${stem}.tar.gz`;
+    const fileName = isWindows ? `${stem}.zip` : `${stem}.tar.gz`;
+    const packaging: Packaging = isWindows
+      ? { kind: "zip", program: "ktrs.exe" }
+      : { kind: "tar.gz", member: `${stem}/ktrs` };
     return {
       formatter,
       url: `https://github.com/Hexay/ktrs/releases/download/v${KTRS_VERSION}/${fileName}`,
       fileName,
       sha256: KTRS_CHECKSUMS[triple],
-      packaging: { kind: "tar.gz", member: `${stem}/ktrs` },
+      packaging,
     };
   }
   const release = `https://github.com/facebook/ktfmt/releases/download/v${KTFMT_VERSION}`;
@@ -99,20 +109,25 @@ export function formatterAsset(
     };
   }
   const stem = `ktfmt-${platformName}-${KTFMT_VERSION}`;
-  const fileName = `${stem}.tar.gz`;
+  const fileName = isWindows ? `${stem}.zip` : `${stem}.tar.gz`;
+  const packaging: Packaging = isWindows
+    ? { kind: "zip", program: "ktfmt.exe" }
+    : { kind: "tar.gz", member: `${stem}/ktfmt` };
   return {
     formatter,
     url: `${release}/${fileName}`,
     fileName,
     sha256: nativeChecksum,
-    packaging: { kind: "tar.gz", member: `${stem}/ktfmt` },
+    packaging,
   };
 }
 
 /** Where a downloaded formatter's program lives: one directory per version. */
 export function installedProgram(storage: string, asset: FormatterAsset): string {
   const version = asset.formatter === "ktrs" ? KTRS_VERSION : KTFMT_VERSION;
-  const file = asset.packaging.kind === "jar" ? asset.fileName : asset.formatter;
+  const packaging = asset.packaging;
+  const file =
+    packaging.kind === "jar" ? asset.fileName : packaging.kind === "zip" ? packaging.program : asset.formatter;
   return path.join(storage, "formatters", `${asset.formatter}-${version}`, file);
 }
 
@@ -122,12 +137,20 @@ export function verifiedProgram(asset: FormatterAsset, downloaded: Buffer): Buff
   if (actual !== asset.sha256) {
     throw new ChecksumMismatch(asset.fileName, asset.sha256, actual);
   }
-  if (asset.packaging.kind === "jar") {
+  const packaging = asset.packaging;
+  if (packaging.kind === "jar") {
     return downloaded;
   }
-  const member = tarMember(gunzipSync(downloaded), asset.packaging.member);
+  if (packaging.kind === "zip") {
+    const program = zipFileNamed(downloaded, packaging.program);
+    if (program === undefined) {
+      throw new Error(`${asset.fileName} has no ${packaging.program}`);
+    }
+    return program;
+  }
+  const member = tarMember(gunzipSync(downloaded), packaging.member);
   if (member === undefined) {
-    throw new Error(`${asset.fileName} has no ${asset.packaging.member}`);
+    throw new Error(`${asset.fileName} has no ${packaging.member}`);
   }
   return member;
 }
@@ -143,6 +166,51 @@ export async function downloadFormatter(asset: FormatterAsset, destination: stri
   const partial = `${destination}.partial`;
   await fs.writeFile(partial, program, { mode: 0o755 });
   await fs.rename(partial, destination);
+}
+
+/**
+ * The file named `name` (in whatever directory) in the zip `archive`,
+ * stored or deflated — what the formatters' Windows archives hold. Read
+ * from the central directory, which the end-of-central-directory record
+ * points to.
+ */
+export function zipFileNamed(archive: Buffer, name: string): Buffer | undefined {
+  const end = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0 || end + 22 > archive.length) {
+    return undefined;
+  }
+  const entries = archive.readUInt16LE(end + 10);
+  let offset = archive.readUInt32LE(end + 16);
+  for (let index = 0; index < entries; index++) {
+    if (offset + 46 > archive.length || archive.readUInt32LE(offset) !== 0x02014b50) {
+      return undefined;
+    }
+    const method = archive.readUInt16LE(offset + 10);
+    const compressedSize = archive.readUInt32LE(offset + 20);
+    const nameLength = archive.readUInt16LE(offset + 28);
+    const extraLength = archive.readUInt16LE(offset + 30);
+    const commentLength = archive.readUInt16LE(offset + 32);
+    const localHeader = archive.readUInt32LE(offset + 42);
+    const entryName = archive.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    offset += 46 + nameLength + extraLength + commentLength;
+    const baseName = entryName.split(/[\\/]/).pop();
+    if (baseName !== name) {
+      continue;
+    }
+    const localNameLength = archive.readUInt16LE(localHeader + 26);
+    const localExtraLength = archive.readUInt16LE(localHeader + 28);
+    const dataStart = localHeader + 30 + localNameLength + localExtraLength;
+    const data = archive.subarray(dataStart, dataStart + compressedSize);
+    switch (method) {
+      case 0:
+        return Buffer.from(data);
+      case 8:
+        return inflateRawSync(data);
+      default:
+        return undefined;
+    }
+  }
+  return undefined;
 }
 
 const BLOCK = 512;

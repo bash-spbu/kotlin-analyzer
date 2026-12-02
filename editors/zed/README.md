@@ -56,7 +56,10 @@ The server binary is the first of:
    `src/release.rs`), downloaded from GitHub on first use into the
    extension's work directory, with its SHA-256 checked. Earlier versions'
    downloads are removed. Releases exist for macOS and Linux on arm64 and
-   x86_64.
+   x86_64, and for Windows on x64 (Windows on ARM runs it emulated). On
+   Windows the Gradle tasks and the debugger's test runs are `/bin/sh`
+   commands: they need a POSIX shell with `python3`, which Zed's default
+   (PowerShell) isn't; profiling isn't available there.
 
 Gradle and the analysis need a JDK: `JAVA_HOME`, `java` on `PATH`, or one in
 `~/.jdks`. With none, the server asks at startup which to download into

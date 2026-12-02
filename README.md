@@ -110,17 +110,26 @@ These may need work; your agent can usually add it (see above):
 - **Other code:** generated sources before the first build (KSP, kapt,
   OpenAPI, protobuf), and Kotlin scripts other than Gradle's.
 - **Platforms:** Linux builds are released but haven't been tried in an
-  editor. Windows isn't supported.
+  editor. Windows (10 1803 or later, x64; ARM runs the x64 build emulated)
+  is built and tested in CI but hasn't been tried in an editor either; in
+  Zed there, the Gradle tasks and the debugger's test runs need a POSIX
+  shell and `python3`, and profiling (async-profiler) isn't available.
 
 ## How to install
 
-Releases cover macOS and Linux on arm64 and x86_64. The VS Code, Neovim and
-Zed extensions download the server on first use. They use `kotlin-analyzer`
-from the `PATH` instead, if it is there. To put it there, download the
-release into `~/.local/bin`:
+Releases cover macOS and Linux on arm64 and x86_64, and Windows on x64. The
+VS Code, Neovim and Zed extensions download the server on first use. They
+use `kotlin-analyzer` from the `PATH` instead, if it is there. To put it
+there, download the release into `~/.local/bin`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.sh | sh
+```
+
+On Windows (PowerShell), into `%LOCALAPPDATA%\Programs\kotlin-analyzer`:
+
+```powershell
+irm https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.ps1 | iex
 ```
 
 or build it:

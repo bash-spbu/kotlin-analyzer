@@ -10,6 +10,7 @@ import {
   RELEASES,
   assetUrl,
   download,
+  executableName,
   installedBinary,
   onPath,
   targetOf,
@@ -29,7 +30,7 @@ export async function findServer(context: vscode.ExtensionContext): Promise<Serv
     }
     return { source: "setting", path: configured };
   }
-  const found = await onPath("kotlin-analyzer", process.env.PATH);
+  const found = await onPath(executableName("kotlin-analyzer", process.platform), process.env.PATH);
   if (found !== undefined) {
     return { source: "path", path: found };
   }
@@ -38,7 +39,7 @@ export async function findServer(context: vscode.ExtensionContext): Promise<Serv
 
 async function releaseBinary(context: vscode.ExtensionContext): Promise<string> {
   const version: string = context.extension.packageJSON.version;
-  const binary = installedBinary(context.globalStorageUri.fsPath, version);
+  const binary = installedBinary(context.globalStorageUri.fsPath, version, process.platform);
   if (existsSync(binary)) {
     return binary;
   }
@@ -77,7 +78,7 @@ export async function findFormatter(
   if (formatter === undefined || configured) {
     return undefined;
   }
-  const found = await onPath(formatter, process.env.PATH);
+  const found = await onPath(executableName(formatter, process.platform), process.env.PATH);
   if (found !== undefined) {
     return found;
   }
