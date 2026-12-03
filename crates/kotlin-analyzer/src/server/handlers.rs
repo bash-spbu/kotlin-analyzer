@@ -199,8 +199,11 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
             SelectionRangeRequest::METHOD => params::<SelectionRangeRequest>(request)
                 .map(|params| selection_ranges(&snapshot, &params.positions)),
             method if editing::handles(method) => editing::handle(&snapshot, request),
-            DocumentDiagnosticRequest::METHOD => params::<DocumentDiagnosticRequest>(request)
-                .map(|params| super::pull_diagnostics::document(&snapshot, params)),
+            DocumentDiagnosticRequest::METHOD => {
+                let result = params::<DocumentDiagnosticRequest>(request)
+                    .map(|params| super::pull_diagnostics::document(&snapshot, params));
+                return pull_response(id, result);
+            }
             method if super::code_lens::METHODS.contains(&method) => {
                 Ok(super::code_lens::handle(&snapshot, method, &request.params))
             }
@@ -232,6 +235,33 @@ pub(super) fn response(
             "content modified".to_owned(),
         ),
         Err(error) => Response::new_err(id, ErrorCode::InvalidParams as i32, error),
+    }
+}
+
+/// The response to a diagnostic pull with `result`: as [`response`], but a
+/// pull an edit or a load cancelled is [`pull_cancelled`].
+fn pull_response(
+    id: lsp_server::RequestId,
+    result: Result<Cancellable<serde_json::Value>, String>,
+) -> Response {
+    match result {
+        Ok(Err(_cancelled)) => pull_cancelled(id),
+        answered => response(id, answered),
+    }
+}
+
+/// The answer to a diagnostic pull an edit or a load cancelled: "server
+/// cancelled, pull again". A client asks a cancelled pull again only on
+/// this (LSP 3.17); on "content modified" Neovim drops it, and the file
+/// shows no diagnostics until it's edited.
+pub(super) fn pull_cancelled(id: lsp_server::RequestId) -> Response {
+    Response {
+        id,
+        response_result: Err(lsp_server::ResponseError {
+            code: ErrorCode::ServerCancelled as i32,
+            message: "cancelled by a change; pull again".to_owned(),
+            data: Some(serde_json::json!({ "retriggerRequest": true })),
+        }),
     }
 }
 
@@ -827,5 +857,31 @@ pub(super) fn symbol_kind(kind: SymbolKind) -> lsp_types::SymbolKind {
         SymbolKind::EnumMember => lsp_types::SymbolKind::ENUM_MEMBER,
         SymbolKind::Variable => lsp_types::SymbolKind::VARIABLE,
         SymbolKind::TypeAlias => lsp_types::SymbolKind::TYPE_PARAMETER,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_diagnostic_pull_is_asked_again_and_another_cancelled_request_is_content_modified()
+     {
+        let cancelled = || Ok(Err(ide::Cancelled::PendingWrite));
+        let pull = pull_response(lsp_server::RequestId::from(1), cancelled());
+        let error = pull.response_result.unwrap_err();
+        assert_eq!(error.code, ErrorCode::ServerCancelled as i32);
+        assert_eq!(error.data.unwrap()["retriggerRequest"], true);
+
+        let hover = response(lsp_server::RequestId::from(2), cancelled());
+        assert_eq!(
+            hover.response_result.unwrap_err().code,
+            ErrorCode::ContentModified as i32
+        );
+        let answered = pull_response(
+            lsp_server::RequestId::from(3),
+            Ok(Ok(serde_json::json!({ "kind": "full", "items": [] }))),
+        );
+        assert_eq!(answered.response_result.unwrap()["kind"], "full");
     }
 }

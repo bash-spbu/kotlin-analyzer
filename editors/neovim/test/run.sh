@@ -48,13 +48,18 @@ run() {
     kind=$1
     shift
     echo "$kind:"
+    passed="$scratch/passed-$1"
     env -i HOME="$scratch/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
         XDG_DATA_HOME="$scratch/data-$kind" XDG_STATE_HOME="$scratch/state" \
         XDG_CONFIG_HOME="$scratch/config" \
         KOTLIN_ANALYZER_DOWNLOADS="file://$scratch/$kind" \
-        GRADLE_CALL="$scratch/gradle-call" \
+        GRADLE_CALL="$scratch/gradle-call" CHECKS_PASSED="$passed" \
         "$neovim" --clean --headless --cmd "set runtimepath^=$plugin" \
-        -l "$plugin/test/checks.lua" "$@"
+        -l "$plugin/test/checks.lua" "$@" < /dev/null
+    if [ ! -f "$passed" ]; then
+        echo "run.sh: the $1 checks ended before their last one" >&2
+        exit 1
+    fi
 }
 run good targets
 run good roots

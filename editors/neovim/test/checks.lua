@@ -17,6 +17,15 @@ vim.notify = function(message, level)
   table.insert(messages, { message = message, level = level })
 end
 
+-- The server's questions (a JDK to download, …) are dismissed, as a user
+-- picking none would: Neovim's own prompt reads stdin, which a headless run
+-- doesn't have, and ends the run there.
+local questions = {}
+vim.lsp.handlers["window/showMessageRequest"] = function(_, params)
+  table.insert(questions, params.message)
+  return vim.NIL
+end
+
 local function check(name, body)
   local ok, failure = pcall(body)
   if ok then
@@ -279,4 +288,9 @@ for _, client in ipairs(vim.lsp.get_clients()) do
   client:stop()
 end
 vim.wait(1000)
+-- run.sh counts a run as passed only by this file: a run that ends before
+-- here (Neovim quitting on its own) exits 0 too.
+if failures == 0 and vim.env.CHECKS_PASSED then
+  vim.fn.writefile({ scenario }, vim.env.CHECKS_PASSED)
+end
 os.exit(failures == 0 and 0 or 1)

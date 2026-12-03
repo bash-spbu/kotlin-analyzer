@@ -3,7 +3,8 @@
 //! One main thread owns the editor state (open documents, the file system
 //! view, the database host). Requests run on a thread pool, each against a
 //! database snapshot; an edit cancels snapshots still computing, and their
-//! requests are answered "content modified". Loading the workspace runs in
+//! requests are answered "content modified" (a diagnostic pull "server
+//! cancelled, pull again"). Loading the workspace runs in
 //! the background and reports progress.
 
 mod agent;
@@ -1107,7 +1108,7 @@ impl GlobalState {
         let plan = match plan {
             Ok(plan) => plan,
             Err(_cancelled) => {
-                self.answer_check(request, content_modified);
+                self.answer_check(request, handlers::pull_cancelled);
                 return;
             }
         };
@@ -1147,7 +1148,7 @@ impl GlobalState {
             }
             Err(_cancelled) => {
                 self.workspace_checks.remove(&request);
-                self.answer_check(request, content_modified);
+                self.answer_check(request, handlers::pull_cancelled);
             }
         }
     }
@@ -2494,13 +2495,11 @@ fn failed_request(id: RequestId) -> Response {
     )
 }
 
-/// The answer to a request an edit cancelled: the client asks again.
-fn content_modified(id: RequestId) -> Response {
-    Response::new_err(
-        id,
-        lsp_server::ErrorCode::ContentModified as i32,
-        "content modified".to_owned(),
-    )
+/// Whether an error `code` answers a request an edit or a load cancelled.
+fn is_cancellation(code: i32) -> bool {
+    let content_modified = code == lsp_server::ErrorCode::ContentModified as i32;
+    let server_cancelled = code == lsp_server::ErrorCode::ServerCancelled as i32;
+    content_modified || server_cancelled
 }
 
 /// A load from scratch, after *Invalidate caches and restart*.
@@ -2666,9 +2665,7 @@ fn log_response(
         event = event.file("file", file);
     }
     event = match &response.response_result {
-        Err(error) if error.code == lsp_server::ErrorCode::ContentModified as i32 => {
-            event.text("outcome", "cancelled")
-        }
+        Err(error) if is_cancellation(error.code) => event.text("outcome", "cancelled"),
         Err(error) => event
             .text("outcome", "error")
             .number("code", i64::from(error.code)),
