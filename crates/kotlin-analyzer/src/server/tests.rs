@@ -990,6 +990,41 @@ fn several_workspace_folders_are_one_workspace_that_follows_their_changes() {
     }
 }
 
+#[test]
+fn a_folder_of_separate_builds_reads_each_builds_own_model() {
+    let folder = workspace("separate-builds");
+    let write = |relative: &str, text: &str| {
+        let file = folder.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    // `billing` has its own exported model, naming a source directory no
+    // convention would; `users` is read by convention.
+    write("billing/settings.gradle.kts", "");
+    write(
+        "billing/generated/kotlin/billing/Ledger.kt",
+        "package billing\nclass Ledger\n",
+    );
+    write(
+        "billing/.kotlin-analyzer/project.json",
+        r#"{ "version": 1, "modules": [ { "path": ":", "directory": ".",
+             "sourceSets": [ { "name": "main", "kind": "main",
+               "sourceDirectories": ["generated/kotlin"] } ] } ] }"#,
+    );
+    write("users/settings.gradle.kts", "");
+    write("users/build.gradle.kts", "");
+    write(
+        "users/src/main/kotlin/users/Customer.kt",
+        "package users\nclass Customer\n",
+    );
+    let mut client = Client::start(&folder);
+    client.wait_for_load(1);
+    assert_eq!(client.workspace_symbols("Ledger"), vec!["Ledger"]);
+    assert_eq!(client.workspace_symbols("Customer"), vec!["Customer"]);
+    client.shut_down();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// An executable script at `path` that runs `body` (`/bin/sh`).
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {

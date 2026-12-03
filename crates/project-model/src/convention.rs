@@ -1,6 +1,7 @@
 //! The model guessed from directory layout, when Gradle hasn't exported one:
-//! a module per `build.gradle(.kts)` under the root and under the builds it
-//! includes, a source set per `src/<name>/kotlin` or `src/<name>/java`.
+//! a module per `build.gradle(.kts)` of the build at the root and of the
+//! builds it includes (not of another build below it), a source set per
+//! `src/<name>/kotlin` or `src/<name>/java`.
 
 use std::path::{Path, PathBuf};
 
@@ -29,11 +30,7 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
     if module_directories.is_empty() {
         module_directories.push((root.to_path_buf(), ":".to_owned()));
     }
-    // An included build under the root is walked with it already.
-    let outside_root = crate::gradle::included_builds(root)
-        .into_iter()
-        .filter(|build| !build.directory.starts_with(root));
-    for build in outside_root {
+    for build in crate::gradle::included_builds(root) {
         for directory in module_directories_under(&build.directory) {
             let path = build.module_path(&directory);
             module_directories.push((directory, path));
@@ -102,16 +99,9 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
     )
 }
 
-/// The directories under `directory` holding a `build.gradle(.kts)`.
-fn module_directories_under(directory: &Path) -> Vec<PathBuf> {
-    walkdir::WalkDir::new(directory)
-        .into_iter()
-        .filter_entry(|entry| {
-            let is_root = entry.depth() == 0;
-            let name = entry.file_name().to_string_lossy();
-            is_root || !(entry.file_type().is_dir() && is_excluded_directory(&name))
-        })
-        .filter_map(Result::ok)
+/// The directories of the build at `build` holding a `build.gradle(.kts)`.
+fn module_directories_under(build: &Path) -> Vec<PathBuf> {
+    crate::gradle::own_entries(build)
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy();
             entry.file_type().is_file() && (name == "build.gradle" || name == "build.gradle.kts")

@@ -35,11 +35,22 @@ pub struct LoadedLibraries {
     pub failures: Vec<(PathBuf, String)>,
 }
 
+/// The workspace at `root`: its model when given (`project_json`, else
+/// its own `.kotlin-analyzer/project.json`), else every build it holds,
+/// each with its own `.kotlin-analyzer/project.json` or read by convention.
 pub fn read_workspace(
     root: &Path,
     project_json: Option<&Path>,
 ) -> Result<LoadedFiles, project_model::LoadError> {
-    read_workspaces(&[(root.to_path_buf(), project_json.map(Path::to_path_buf))])
+    let given = project_json.is_some() || project_model::project_json_in(root).is_file();
+    if given {
+        return read_workspaces(&[(root.to_path_buf(), project_json.map(Path::to_path_buf))]);
+    }
+    let builds: Vec<(PathBuf, Option<PathBuf>)> = project_model::gradle::builds_in(root)
+        .into_iter()
+        .map(|build| (build, None))
+        .collect();
+    read_workspaces(&builds)
 }
 
 /// A step of reading a workspace, for a progress bar.
@@ -438,6 +449,43 @@ mod tests {
             source_sets,
             None,
         )
+    }
+
+    #[test]
+    fn a_workspace_of_separate_builds_reads_every_build() {
+        let root = std::env::temp_dir().join(format!(
+            "kotlin-analyzer-load-builds-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for (relative, text) in [
+            ("payments/settings.gradle.kts", ""),
+            ("payments/api/build.gradle.kts", ""),
+            ("payments/api/src/main/kotlin/Api.kt", "class Api\n"),
+            ("ledger/build.gradle", ""),
+            ("ledger/src/main/kotlin/Ledger.kt", "class Ledger\n"),
+        ] {
+            let file = root.join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let loaded = read_workspace(&root, None).unwrap();
+        let mut paths: Vec<&str> = loaded
+            .model
+            .modules
+            .iter()
+            .map(|module| module.gradle_path.as_str())
+            .collect();
+        paths.sort();
+        assert_eq!(paths, [":", ":api"]);
+        let files: Vec<&Path> = loaded
+            .files
+            .iter()
+            .map(|(path, _)| path.as_path())
+            .collect();
+        assert!(files.contains(&root.join("payments/api/src/main/kotlin/Api.kt").as_path()));
+        assert!(files.contains(&root.join("ledger/src/main/kotlin/Ledger.kt").as_path()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

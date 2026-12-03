@@ -24,6 +24,7 @@ mod semantic_tokens;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod workspace_builds;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -456,6 +457,20 @@ fn workspace_root(params: &InitializeParams) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// What the export's progress says while it runs the build at `root`:
+/// `gradle kotlinAnalyzerModel`, with the build's name when there are
+/// several.
+fn export_message(root: &std::path::Path, index: usize, count: usize) -> String {
+    if count == 1 {
+        return "gradle kotlinAnalyzerModel".to_owned();
+    }
+    let name = root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    format!("{name} ({}/{count})", index + 1)
+}
+
 /// Work finished off the main thread.
 enum Task {
     Response(Response),
@@ -793,15 +808,12 @@ impl GlobalState {
         } else {
             self.host.library_stamps()
         };
-        let folders: Vec<(PathBuf, Option<PathBuf>)> = self
-            .folders
-            .iter()
-            .map(|folder| (folder.clone(), self.model_file_of(folder)))
-            .collect();
+        let client_folders = self.folders.clone();
+        let model_files = self.model_files();
         Event::info("load-started")
             .count("generation", generation)
             .text("model", self.model_source(project_json.is_some()))
-            .count("folders", folders.len())
+            .count("folders", client_folders.len())
             .emit();
         let sender = self.task_sender.clone();
         let progress = progress::Progress::begun(self.task_sender.clone(), token);
@@ -814,9 +826,17 @@ impl GlobalState {
                 let loaded = crate::log::within(Context::Loading { generation }, || {
                     std::panic::catch_unwind(|| {
                         #[cfg(test)]
-                        if folders[0].0.join("panic-while-loading").exists() {
+                        if client_folders[0].join("panic-while-loading").exists() {
                             panic!("a test panic while loading");
                         }
+                        let folders: Vec<(PathBuf, Option<PathBuf>)> = model_files
+                            .builds(&client_folders)
+                            .into_iter()
+                            .map(|build| {
+                                let model_file = model_files.model_file_of(&build);
+                                (build, model_file)
+                            })
+                            .collect();
                         load::read_workspaces_reporting(&folders, &indexed, &java, &|step| {
                             let (message, percentage) = match step {
                                 load::LoadStep::ReadingModel => {
@@ -860,22 +880,14 @@ impl GlobalState {
     /// The model file to load: the one given, the workspace's own, or the
     /// one exported to the cache (when there is one).
     fn model_file(&self) -> Option<PathBuf> {
-        self.model_file_of(&self.root)
+        self.model_files().model_file_of(&self.root)
     }
 
-    /// `folder`'s model file: the one given (for the primary folder), the
-    /// one exported to the cache (when there is one); `None` for a folder
-    /// with its own `.kotlin-analyzer/project.json` (read from where it
-    /// is) or none (its directories read by convention).
-    fn model_file_of(&self, folder: &std::path::Path) -> Option<PathBuf> {
-        let primary = folder == self.root;
-        if primary && self.project_json.is_some() {
-            return self.project_json.clone();
+    fn model_files(&self) -> workspace_builds::ModelFiles {
+        workspace_builds::ModelFiles {
+            root: self.root.clone(),
+            project_json: self.project_json.clone(),
         }
-        if project_model::project_json_in(folder).is_file() {
-            return None;
-        }
-        gradle_export::cached_model(folder).filter(|cached| cached.is_file())
     }
 
     /// Exports the Gradle model in the background when it would come from
@@ -885,50 +897,30 @@ impl GlobalState {
         if !self.gradle_export || self.exporting {
             return;
         }
-        // Each Gradle build among the folders whose model isn't given.
-        let builds: Vec<(PathBuf, PathBuf)> = self
-            .folders
-            .iter()
-            .filter(|folder| {
-                let given = (**folder == self.root && self.project_json.is_some())
-                    || project_model::project_json_in(folder).is_file();
-                !given && gradle_export::is_gradle_build(folder)
-            })
-            .filter_map(|folder| Some((folder.clone(), gradle_export::cached_model(folder)?)))
-            .collect();
-        if builds.is_empty() {
-            return;
-        }
         self.exporting = true;
-        self.send_request::<request::WorkDoneProgressCreate>(WorkDoneProgressCreateParams {
-            token: lsp_types::NumberOrString::String(EXPORT_TOKEN.to_owned()),
-        });
-        self.progress_on(
-            EXPORT_TOKEN,
-            WorkDoneProgress::Begin(WorkDoneProgressBegin {
-                title: progress::title("Exporting the Gradle model"),
-                cancellable: Some(false),
-                message: Some("gradle kotlinAnalyzerModel".to_owned()),
-                percentage: None,
-            }),
-        );
+        let client_folders = self.folders.clone();
+        let model_files = self.model_files();
         let sender = self.task_sender.clone();
-        let tool = if self.root.join("gradlew").is_file() {
-            "gradle-wrapper"
-        } else {
-            "gradle-on-path"
-        };
-        Event::info("gradle-export-started")
-            .text("tool", tool)
-            .count("builds", builds.len())
-            .emit();
         std::thread::Builder::new()
             .name("kotlin-analyzer-gradle".to_owned())
             .spawn(move || {
                 let started = Instant::now();
-                let exports = builds
+                // Each Gradle build the folders hold whose model isn't given.
+                let builds = model_files.builds_to_export(&client_folders);
+                Event::info("gradle-export-started")
+                    .count("builds", builds.len())
+                    .emit();
+                let progress = progress::Progress::deferred(
+                    sender.clone(),
+                    EXPORT_TOKEN.to_owned(),
+                    "Exporting the Gradle model",
+                    Duration::ZERO,
+                );
+                let exports: Vec<gradle_export::Export> = builds
                     .iter()
-                    .map(|(root, cached)| {
+                    .enumerate()
+                    .map(|(index, (root, cached))| {
+                        progress.report(export_message(root, index, builds.len()), None);
                         crate::log::within(Context::GradleExport, || {
                             std::panic::catch_unwind(|| {
                                 gradle_export::export_if_stale(root, cached)
@@ -939,6 +931,7 @@ impl GlobalState {
                         })
                     })
                     .collect();
+                progress.end(Some(gradle_export::outcome_of(&exports).to_owned()));
                 let took = started.elapsed();
                 let _ = sender.send(Task::ModelExported { exports, took });
             })
@@ -1213,9 +1206,10 @@ impl GlobalState {
     /// analysis there is answers until that load replaces it.
     fn invalidate_caches(&mut self) {
         let exported_models: Vec<PathBuf> = self
-            .folders
+            .model_files()
+            .builds(&self.folders)
             .iter()
-            .filter_map(|folder| gradle_export::cached_model(folder))
+            .filter_map(|build| gradle_export::cached_model(build))
             .collect();
         let libraries: Vec<hir::LibrarySource> = self.host.library_stamps().into_keys().collect();
         let caches = cache_directory()
@@ -1422,11 +1416,7 @@ impl GlobalState {
     }
 
     fn on_export(&mut self, export: gradle_export::Export, took: Duration) {
-        let message = match &export {
-            gradle_export::Export::UpToDate => "up to date",
-            gradle_export::Export::Exported => "exported",
-            gradle_export::Export::Failed(_) => "failed",
-        };
+        let message = export.outcome();
         match &export {
             gradle_export::Export::Failed(failure) => Event::warn("gradle-export-failed")
                 .text("reason", failure.kind.name())
@@ -1440,12 +1430,6 @@ impl GlobalState {
                     .emit();
             }
         }
-        self.progress_on(
-            EXPORT_TOKEN,
-            WorkDoneProgress::End(WorkDoneProgressEnd {
-                message: Some(message.to_owned()),
-            }),
-        );
         match export {
             gradle_export::Export::UpToDate | gradle_export::Export::Exported => {}
             gradle_export::Export::Failed(failure) => {

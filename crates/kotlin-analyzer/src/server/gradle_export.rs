@@ -8,8 +8,6 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use walkdir::WalkDir;
-
 use super::library_sources::cache_directory;
 
 /// The init script (`editors/gradle/kotlin-analyzer.init.gradle`).
@@ -53,15 +51,22 @@ pub(super) fn build_file_globs() -> impl Iterator<Item = String> {
     BUILD_FILES.iter().map(|name| format!("**/{name}"))
 }
 
-pub(super) fn is_gradle_build(root: &Path) -> bool {
-    [
-        "settings.gradle",
-        "settings.gradle.kts",
-        "build.gradle",
-        "build.gradle.kts",
-    ]
-    .iter()
-    .any(|name| root.join(name).is_file())
+/// What the exports of several builds did, as one word: the worst of
+/// them.
+pub(super) fn outcome_of(exports: &[Export]) -> &'static str {
+    let failed = exports
+        .iter()
+        .any(|export| matches!(export, Export::Failed(_)));
+    let exported = exports
+        .iter()
+        .any(|export| matches!(export, Export::Exported));
+    if failed {
+        "failed"
+    } else if exported {
+        "exported"
+    } else {
+        "up to date"
+    }
 }
 
 /// What a background export did.
@@ -70,6 +75,17 @@ pub(super) enum Export {
     UpToDate,
     Exported,
     Failed(ExportFailure),
+}
+
+impl Export {
+    /// What it did, as the status bar and the log say it.
+    pub(super) fn outcome(&self) -> &'static str {
+        match self {
+            Export::UpToDate => "up to date",
+            Export::Exported => "exported",
+            Export::Failed(_) => "failed",
+        }
+    }
 }
 
 /// Why an export failed: for the log, its kind (and Gradle's exit code);
@@ -175,27 +191,15 @@ fn stamp_for(script: &str, newest: Option<SystemTime>) -> String {
     format!("script {script_hash:016x} build {build_files}")
 }
 
-/// The newest modification time among the build files under `root` and
-/// under the builds it includes outside it.
+/// The newest modification time among the build files of the build at
+/// `root` and of the builds it includes — not of another build below it.
 fn newest_build_file(root: &Path) -> Option<SystemTime> {
-    let outside_root = project_model::gradle::included_builds(root)
+    let included = project_model::gradle::included_builds(root)
         .into_iter()
-        .map(|build| build.directory)
-        .filter(|directory| !directory.starts_with(root));
+        .map(|build| build.directory);
     std::iter::once(root.to_path_buf())
-        .chain(outside_root)
-        .filter_map(|directory| newest_build_file_under(&directory))
-        .max()
-}
-
-fn newest_build_file_under(root: &Path) -> Option<SystemTime> {
-    WalkDir::new(root)
-        .into_iter()
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_str().unwrap_or("");
-            !project_model::is_excluded_directory(name) || entry.depth() == 0
-        })
-        .flatten()
+        .chain(included)
+        .flat_map(|build| project_model::gradle::own_entries(&build))
         .filter(|entry| {
             entry.file_type().is_file()
                 && entry
@@ -312,7 +316,7 @@ mod tests {
             is_stale(&model, newest_build_file(&root)),
             "another init script"
         );
-        assert!(!is_gradle_build(&root));
+        assert!(!project_model::gradle::is_build(&root));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -6,6 +6,28 @@ The root is the client's `rootUri` (or first workspace folder). If that is
 inside a Gradle build, the build's root (the directory with
 `settings.gradle(.kts)`) is used.
 
+## Several builds under one folder
+
+A workspace folder may be one Gradle build, hold several side by side (a
+monorepo of services), or both. Its **builds** are:
+- the folder itself, when it has a settings or build file;
+- every directory below it with a `settings.gradle(.kts)` that no build
+  before it (the folder first, then by path) includes — an included build
+  belongs to the build including it;
+- every directory with a build file alone (Gradle 8 runs it as a build of
+  its own) that is in none of those builds;
+
+never under a `src` directory (a test's fixture builds), `buildSrc` or an
+excluded directory (Files). A folder holding none is one build, read by
+convention. A folder whose model is given (`projectJson` for the primary
+folder, or its own `.kotlin-analyzer/project.json`) is one build.
+
+Each build gets its own model — given in its own
+`.kotlin-analyzer/project.json`, exported by the server, else by convention —
+and the workspace is all of them at once, as several workspace folders
+are. A build's modules see only its own and its included builds' code. The
+`diagnostics` and `analysis-stats` commands read a root the same way.
+
 ## Modules and source sets
 
 A **module** is a Gradle project (`:payments:api`). Each module has **source
@@ -123,14 +145,15 @@ reported in it (diagnostics.md).
    Artifacts that don't resolve (offline, a failed download) are left out
    and reported as a Gradle warning.
    When neither `projectJson` nor `.kotlin-analyzer/project.json` is given
-   and the root is a Gradle build, **the server runs the export itself**:
+   for a build, **the server runs the export itself**, build by build:
    the init script is bundled in the binary, runs in the background
    (`./gradlew` when the build has a wrapper, else `gradle`, on a JDK that
    Gradle version runs on: jdk.md) and writes the
    model to the cache (`$XDG_CACHE_HOME/kotlin-analyzer/projects/<root>-<hash>/project.json`),
    so nothing lands in the project besides Gradle's own `build/` output.
    The export runs with `--no-configuration-cache` and isolated projects off
-   (its tasks read projects while they run).
+   (its tasks read projects while they run). The status bar shows which
+   build it runs when there are several (`ledger (2/3)`).
    The workspace loads by convention meanwhile and reloads when the export
    finishes. The export is redone when the build files
    (`build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`,
@@ -138,12 +161,13 @@ reported in it (diagnostics.md).
    did (a newer one exports more: compiler options): the newest build
    file's modification time and the script's hash are recorded next to
    the model (`project.stamp`) and compared — at startup and on reload —
-   off the main thread; build files of included builds outside the root
-   count too. (Comparing
+   off the main thread; the build files of its included builds count, those
+   of another build below it don't. (Comparing
    with the model's own time would export forever after a build file
    stamped in the future.) A failed export is reported with
    `window/showMessage`. `gradleExport: false` turns this off.
-2. **Fallback by convention** when the file is missing: every directory with a
+2. **Fallback by convention** when the file is missing: every directory of
+   the build (not inside another build below it) with a
    `build.gradle(.kts)` is a module; `src/<set>/kotlin` and `src/<set>/java`
    are source directories of source set `<set>`, and so for the builds the
    settings include (`includeBuild("…")` with a string literal) outside
