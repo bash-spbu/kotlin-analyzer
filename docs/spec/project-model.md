@@ -155,17 +155,24 @@ reported in it (diagnostics.md).
    (its tasks read projects while they run). The status bar shows which
    build it runs when there are several (`ledger (2/3)`).
    The workspace loads by convention meanwhile and reloads when the export
-   finishes. The export is redone when the build files
-   (`build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`,
-   `libs.versions.toml`) changed since it was made, or the init script
-   did (a newer one exports more: compiler options): the newest build
-   file's modification time and the script's hash are recorded next to
-   the model (`project.stamp`) and compared — at startup and on reload —
-   off the main thread; the build files of its included builds count, those
-   of another build below it don't. (Comparing
-   with the model's own time would export forever after a build file
-   stamped in the future.) A failed export is reported with
-   `window/showMessage`. `gradleExport: false` turns this off.
+   finishes. The export is redone when the build files changed since it
+   was made — one added, removed or written differently — or the init
+   script did (a newer one exports more: compiler options). Build files
+   are the scripts (`*.gradle`, `*.gradle.kts`: build and settings
+   scripts, scripts they apply, precompiled script plugins), version
+   catalogs (`*.versions.toml`), `gradle.properties`,
+   `gradle-wrapper.properties`, `local.properties` and everything in
+   `buildSrc`; those of its included builds count, those of another build
+   below it don't. A hash of their paths and contents and the script's
+   hash are recorded next to the model (`project.stamp`) and compared — at
+   startup, on reload and when the client reports a build file changed —
+   off the main thread. Contents, not modification times: a module
+   removed, or a file copied with its old time, changes the model; a
+   `git checkout` there and back, or a file stamped in the future,
+   doesn't. A precompiled script plugin in a source directory is a source
+   too: a change to it is read like any other. A failed export is
+   reported with `window/showMessage`. `gradleExport: false` turns this
+   off.
 2. **Fallback by convention** when the file is missing: every directory of
    the build (not inside another build below it) with a
    `build.gradle(.kts)` is a module; `src/<set>/kotlin` and `src/<set>/java`

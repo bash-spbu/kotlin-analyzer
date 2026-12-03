@@ -433,6 +433,32 @@ fn files_changed_on_disk_are_read_again_when_the_client_reports_them() {
 }
 
 #[test]
+fn a_precompiled_script_plugin_changed_on_disk_is_read_again_as_a_source() {
+    let root = workspace("script-plugin");
+    let plugin = root.join("src/main/kotlin/app/kotlin-conventions.gradle.kts");
+    std::fs::write(&plugin, "class BeforeConvention\n").unwrap();
+    let mut client = Client::start(&root);
+    client.wait_for_server_request("client/registerCapability");
+    client.wait_for_load(1);
+    assert_eq!(
+        client.workspace_symbols("BeforeConvention"),
+        vec!["BeforeConvention"]
+    );
+
+    std::fs::write(&plugin, "class AfterConvention\n").unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&plugin), "type": 2 }] }),
+    );
+    assert_eq!(
+        client.workspace_symbols("AfterConvention"),
+        vec!["AfterConvention"]
+    );
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_sessions_log_holds_no_code_names_or_paths() {
     crate::log::capture();
     let root = workspace("privacy");

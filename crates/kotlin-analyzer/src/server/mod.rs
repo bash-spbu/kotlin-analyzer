@@ -1604,7 +1604,12 @@ impl GlobalState {
             }
             if gradle_export::is_build_file(&path) {
                 build_changed = true;
-                continue;
+                // A precompiled script plugin, `buildSrc`'s code: also a
+                // source of the workspace.
+                let is_source = self.model.source_root_of(&path).is_some();
+                if !is_source {
+                    continue;
+                }
             }
             if syntax::Language::of_path(&path).is_none() {
                 continue;
