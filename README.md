@@ -159,8 +159,8 @@ or set `sdk.dir` in `local.properties`.
 **VS Code**
 
 ```bash
-curl -LO https://github.com/bash-spbu/kotlin-analyzer/releases/download/v1.2.0/kotlin-analyzer-1.2.0.vsix
-code --install-extension kotlin-analyzer-1.2.0.vsix
+curl -LO https://github.com/bash-spbu/kotlin-analyzer/releases/download/v1.3.0/kotlin-analyzer-1.3.0.vsix
+code --install-extension kotlin-analyzer-1.3.0.vsix
 ```
 
 **Neovim** (0.11+, with [lazy.nvim](https://github.com/folke/lazy.nvim))
