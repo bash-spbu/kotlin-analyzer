@@ -153,7 +153,7 @@
       <rect x="470" y="326" width="122" height="30" rx="15" fill="#fdf6e3"/>
       <text x="531" y="346" fill="#859900">&lt;1 ms hover</text>
       <rect x="608" y="326" width="122" height="30" rx="15" fill="#fdf6e3"/>
-      <text x="669" y="346" fill="#859900">2.5 s to load</text>
+      <text x="669" y="346" fill="#859900">2.6 s to load</text>
       <rect x="470" y="364" width="260" height="30" rx="15" fill="#fdf6e3"/>
       <text x="600" y="384" fill="#859900">~200 MB for 2,300 files</text>
     </g>

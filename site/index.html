@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kotlin-analyzer</title>
+<meta name="description" content="A lightweight Kotlin language server in Rust, built the way rust-analyzer is: one native binary, no JVM of its own, for VS Code, Neovim, Helix, Zed and Claude Code.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script>
+  // Before the first paint, so a stored choice doesn't flash the other theme.
+  try {
+    const stored = localStorage.getItem("theme");
+    if (stored === "light" || stored === "dark") document.documentElement.dataset.theme = stored;
+  } catch (error) {}
+</script>
+<style>
+  /* Solarized: https://ethanschoonover.com/solarized/ */
+  :root {
+    --yellow: #b58900; --orange: #cb4b16; --red: #dc322f; --magenta: #d33682;
+    --violet: #6c71c4; --blue: #268bd2; --cyan: #2aa198; --green: #859900;
+
+    --background: #fdf6e3;   /* base3 */
+    --surface: #eee8d5;      /* base2 */
+    --border: #e3dcc6;
+    --text: #657b83;         /* base00 */
+    --strong: #073642;       /* base02 */
+    --muted: #93a1a1;        /* base1 */
+    --code-text: #586e75;    /* base01 */
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --background: #002b36; --surface: #073642; --border: #0e3f4c;
+      --text: #839496; --strong: #eee8d5; --muted: #586e75; --code-text: #93a1a1;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --background: #002b36;   /* base03 */
+    --surface: #073642;      /* base02 */
+    --border: #0e3f4c;
+    --text: #839496;         /* base0 */
+    --strong: #eee8d5;       /* base2 */
+    --muted: #586e75;        /* base01 */
+    --code-text: #93a1a1;    /* base1 */
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  h1, h2, h3 { color: var(--strong); line-height: 1.2; margin: 0; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+  :not(pre) > code { background: var(--surface); color: var(--code-text); padding: 1px 6px; border-radius: 5px; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  section { padding: 72px 0; border-top: 1px solid var(--border); }
+  .label { font-size: 13px; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  .section-title { font-size: 32px; margin-bottom: 12px; }
+  .section-lead { max-width: 680px; margin: 0 0 36px; }
+
+  /* Navigation */
+  nav { position: sticky; top: 0; z-index: 10; background: var(--background); border-bottom: 1px solid var(--border); }
+  nav .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--strong); font-weight: 700; font-size: 18px; }
+  .brand:hover { text-decoration: none; }
+  .gear { color: var(--violet); }
+  .nav-links { display: flex; gap: 22px; margin-left: auto; }
+  .nav-links a { color: var(--text); font-size: 15px; }
+  .nav-links a:hover { color: var(--strong); text-decoration: none; }
+  .theme-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--strong); cursor: pointer; padding: 0;
+  }
+  .theme-toggle .moon { display: none; }
+  :root[data-theme="dark"] .theme-toggle .sun { display: none; }
+  :root[data-theme="dark"] .theme-toggle .moon { display: block; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .theme-toggle .sun { display: none; }
+    :root:not([data-theme="light"]) .theme-toggle .moon { display: block; }
+  }
+
+  /* Hero */
+  .hero { padding: 80px 0 64px; border-top: 0; }
+  .hero-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: center; }
+  .hero-grid > *, .flow > *, .split > *, .grid > * { min-width: 0; }
+  .status { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px; border-radius: 999px; background: var(--surface); color: var(--strong); font-size: 14px; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .hero h1 { font-size: 52px; letter-spacing: -0.5px; margin-bottom: 18px; }
+  .hero h1 .rust { color: var(--orange); }
+  .hero p.lead { font-size: 19px; margin: 0 0 30px; max-width: 560px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .button { display: inline-block; padding: 11px 20px; border-radius: 10px; font-weight: 600; font-size: 15px; border: 1px solid transparent; }
+  .button:hover { text-decoration: none; }
+  .button.primary { background: var(--violet); color: #fdf6e3; }
+  .button.secondary { background: var(--surface); color: var(--strong); border-color: var(--border); }
+  .facts { display: grid; grid-template-columns: repeat(3, max-content); gap: 20px 32px; margin-top: 40px; }
+  .fact strong { display: block; color: var(--green); font-size: 26px; line-height: 1.1; }
+  .fact span { font-size: 14px; }
+  .chips { display: grid; grid-template-columns: max-content 1fr; gap: 10px 14px; align-items: center; margin-top: 18px; }
+  .chips .label { margin: 0; font-size: 12px; }
+  .chips div { display: flex; flex-wrap: wrap; gap: 8px; }
+
+  /* Tabs and code */
+  .card { background: var(--surface); border-radius: 14px; overflow: hidden; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 8px 0; border-bottom: 1px solid var(--border); }
+  .tab {
+    border: 0; background: none; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600;
+    color: var(--text); padding: 8px 14px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent;
+  }
+  .tab[aria-selected="true"] { color: var(--strong); border-bottom-color: var(--violet); }
+  .panel { padding: 18px 20px 20px; }
+  .panel[hidden] { display: none; }
+  .panel p { margin: 0 0 12px; font-size: 15px; }
+  .panel p:last-child { margin-bottom: 0; }
+  .code { position: relative; margin: 0 0 12px; }
+  .code:last-child { margin-bottom: 0; }
+  .code pre {
+    margin: 0; padding: 14px 52px 14px 16px; background: var(--background); color: var(--code-text);
+    border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5;
+  }
+  .code .prompt { color: var(--muted); user-select: none; }
+  .copy {
+    position: absolute; top: 8px; right: 8px; border: 1px solid var(--border); background: var(--surface);
+    color: var(--text); border-radius: 7px; font: 600 12px/1 inherit; font-family: inherit; padding: 6px 8px; cursor: pointer;
+  }
+  .copy:hover { color: var(--strong); }
+
+  /* How it fits */
+  .flow { display: grid; grid-template-columns: 1fr auto 1.05fr auto 1fr; gap: 18px; align-items: center; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .item { background: var(--surface); border-radius: 10px; padding: 10px 14px 10px 16px; border-left: 5px solid var(--violet); }
+  .item strong { display: block; color: var(--strong); font-size: 15px; }
+  .item span { font-size: 13px; }
+  .editor { display: flex; align-items: center; gap: 12px; background: var(--surface); border-radius: 999px; padding: 11px 18px; color: var(--strong); font-weight: 600; }
+  .editor small { margin-left: auto; color: var(--text); font-weight: 400; font-size: 13px; }
+  .editor .dot { width: 14px; height: 14px; }
+  .arrow { color: var(--muted); font-size: 26px; text-align: center; }
+  .server { border: 2px solid var(--violet); border-radius: 18px; padding: 26px 22px; text-align: center; background: var(--surface); }
+  .server h3 { font-size: 22px; margin: 12px 0 4px; }
+  .server p { margin: 0 0 16px; font-size: 14px; }
+  .server .metrics { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .server .metrics span { background: var(--background); color: var(--green); font-weight: 600; font-size: 14px; border-radius: 999px; padding: 4px 14px; }
+  .agent { margin: 22px auto 0; max-width: 560px; border: 1.5px dashed var(--green); border-radius: 999px; padding: 10px 20px; display: flex; align-items: center; gap: 12px; justify-content: center; font-size: 15px; }
+  .agent strong { color: var(--strong); }
+
+  /* Features */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .feature { background: var(--surface); border-radius: 14px; padding: 20px 22px; }
+  .icon {
+    display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: 15px; margin-bottom: 12px;
+  }
+  .feature h3 { font-size: 17px; margin-bottom: 6px; }
+  .feature p { margin: 0; font-size: 15px; }
+  .also { columns: 2; column-gap: 40px; margin: 32px 0 0; padding-left: 20px; }
+  .also li { margin-bottom: 6px; break-inside: avoid; }
+
+  /* Agents */
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
+  .checklist { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  .checklist li { background: var(--surface); border-radius: 12px; padding: 14px 18px; }
+  .checklist strong { color: var(--strong); }
+
+  /* Tables */
+  .table-scroll { overflow-x: auto; border-radius: 14px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; min-width: 720px; font-size: 15px; }
+  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  thead th { color: var(--strong); font-size: 14px; }
+  tbody th { color: var(--strong); font-weight: 600; white-space: nowrap; }
+  td.ours, th.ours { background: color-mix(in srgb, var(--violet) 9%, transparent); }
+  .note { font-size: 14px; margin-top: 14px; }
+
+  /* Tested on */
+  .tested { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .tested .feature h3 { display: flex; align-items: center; gap: 8px; }
+
+  footer { border-top: 1px solid var(--border); padding: 36px 0 48px; font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; }
+  footer .links { display: flex; flex-wrap: wrap; gap: 18px; margin-left: auto; }
+
+  @media (max-width: 960px) {
+    .hero-grid, .split { grid-template-columns: 1fr; gap: 40px; }
+    .flow { grid-template-columns: 1fr; }
+    .arrow { transform: rotate(90deg); }
+    .grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 720px) {
+    .wrap { padding: 0 16px; }
+    .nav-links { display: none; }
+    .theme-toggle { margin-left: auto; }
+    .hero { padding: 48px 0 40px; }
+    .hero h1 { font-size: 38px; }
+    section { padding: 52px 0; }
+    .section-title { font-size: 26px; }
+    .grid, .tested { grid-template-columns: 1fr; }
+    .facts { grid-template-columns: 1fr 1fr; }
+    .also { columns: 1; }
+    .agent { border-radius: 18px; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#">
+      <svg class="gear" width="26" height="26" viewBox="-32 -32 64 64" aria-hidden="true">
+        <g fill="currentColor">
+          <rect x="-5" y="-30" width="10" height="13" rx="2"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(45)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(90)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(135)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(180)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(225)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(270)"/>
+          <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(315)"/>
+          <path d="M0 -20 A20 20 0 1 0 0 20 A20 20 0 1 0 0 -20 Z M0 -8 A8 8 0 1 1 0 8 A8 8 0 1 1 0 -8 Z" fill-rule="evenodd"/>
+        </g>
+      </svg>
+      kotlin-analyzer
+    </a>
+    <div class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#editors">Editors</a>
+      <a href="#compare">Compare</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="https://github.com/bash-spbu/kotlin-analyzer">GitHub</a>
+    </div>
+    <button class="theme-toggle" type="button" aria-label="Switch between Solarized Light and Solarized Dark" title="Solarized Light / Dark">
+      <svg class="sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+      <svg class="moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+    </button>
+  </div>
+</nav>
+
+<header class="hero" id="install">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="status">
+        <span class="pill"><span class="dot" style="background: var(--green)"></span>Stable · v1.2.0</span>
+        <span class="pill">Apache-2.0</span>
+      </div>
+      <h1>A lightweight Kotlin language server in <span class="rust">Rust</span></h1>
+      <p class="lead">Built the way rust-analyzer is: one native binary, no JVM of its own and no background compiler. Type inference and data-flow analysis behind hover, inlay hints and diagnostics, for Kotlin/JVM, Multiplatform and Android.</p>
+      <div class="actions">
+        <a class="button primary" href="#editors">Pick your editor</a>
+        <a class="button secondary" href="https://github.com/bash-spbu/kotlin-analyzer">View on GitHub</a>
+      </div>
+      <div class="facts">
+        <div class="fact"><strong>&lt;1 ms</strong><span>hover and go-to-definition</span></div>
+        <div class="fact"><strong>2.6 s</strong><span>to load ktor's 2,300 files</span></div>
+        <div class="fact"><strong>~200 MB</strong><span>for those files, after a session</span></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card" data-tabs>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" aria-selected="true">macOS · Linux</button>
+          <button class="tab" role="tab" aria-selected="false">Windows</button>
+          <button class="tab" role="tab" aria-selected="false">From source</button>
+        </div>
+        <div class="panel" role="tabpanel">
+          <p>Downloads the release into <code>~/.local/bin</code>:</p>
+          <div class="code"><pre><code>curl -fsSL https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.sh | sh</code></pre></div>
+        </div>
+        <div class="panel" role="tabpanel" hidden>
+          <p>In PowerShell, into <code>%LOCALAPPDATA%\Programs\kotlin-analyzer</code>:</p>
+          <div class="code"><pre><code>irm https://raw.githubusercontent.com/bash-spbu/kotlin-analyzer/main/editors/install-server.ps1 | iex</code></pre></div>
+        </div>
+        <div class="panel" role="tabpanel" hidden>
+          <p>With a Rust toolchain:</p>
+          <div class="code"><pre><code>cargo install --git https://github.com/bash-spbu/kotlin-analyzer kotlin-analyzer</code></pre></div>
+        </div>
+      </div>
+      <p class="note">The VS Code, Neovim and Zed extensions download the server on first use, so this step is optional there.</p>
+      <div class="chips">
+        <p class="label">Runs on</p>
+        <div>
+          <span class="pill"><span class="dot" style="background: var(--code-text)"></span>macOS</span>
+          <span class="pill"><span class="dot" style="background: var(--yellow)"></span>Linux</span>
+          <span class="pill"><span class="dot" style="background: var(--blue)"></span>Windows</span>
+        </div>
+        <p class="label">Builds with</p>
+        <div>
+          <span class="pill"><span class="dot" style="background: var(--cyan)"></span>Gradle</span>
+          <span class="pill"><span class="dot" style="background: var(--red)"></span>Maven</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="how">
+  <div class="wrap">
+    <p class="label">How it fits</p>
+    <h2 class="section-title">Large projects in, every editor out</h2>
+    <p class="section-lead">Gradle or Maven runs once, to export the build's model. After that the server reads sources, library jars and the JDK itself, and answers from an incremental index.</p>
+    <div class="flow">
+      <div class="stack">
+        <div class="item"><strong>ktor</strong><span>Multiplatform · 2,344 files · 137 modules</span></div>
+        <div class="item"><strong>Spring backends</strong><span>Kotlin/JVM · up to 8,400 files each</span></div>
+        <div class="item"><strong>nowinandroid</strong><span>Android · Compose · flavours</span></div>
+        <div class="item"><strong>kotlinconf-app</strong><span>Compose Multiplatform · expect/actual</span></div>
+      </div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="server">
+        <svg class="gear" width="56" height="56" viewBox="-32 -32 64 64" aria-hidden="true"><use href="#gear-shape"/></svg>
+        <h3>language server</h3>
+        <p>incremental · no JVM of its own</p>
+        <div class="metrics"><span>&lt;1 ms hover</span><span>2.6 s to load</span><span>~200 MB for 2,300 files</span></div>
+      </div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="stack">
+        <div class="editor"><span class="dot" style="background: var(--cyan)"></span>Zed<small>extension</small></div>
+        <div class="editor"><span class="dot" style="background: var(--blue)"></span>VS Code<small>extension</small></div>
+        <div class="editor"><span class="dot" style="background: var(--green)"></span>Neovim<small>plugin</small></div>
+        <div class="editor"><span class="dot" style="background: var(--violet)"></span>Helix<small>config</small></div>
+        <div class="editor"><span class="dot" style="background: var(--orange)"></span>Claude Code<small>plugin</small></div>
+      </div>
+    </div>
+    <div class="agent">
+      <svg width="26" height="26" viewBox="-14 -18 28 30" aria-hidden="true"><rect x="-12" y="-10" width="24" height="20" rx="6" fill="var(--green)"/><circle cx="-5" cy="0" r="2.6" fill="var(--background)"/><circle cx="5" cy="0" r="2.6" fill="var(--background)"/><rect x="-1.5" y="-16" width="3" height="6" rx="1.5" fill="var(--green)"/></svg>
+      <span><strong>Your AI agent</strong> adapts it to your project in a few hundred lines</span>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <p class="label">Built in</p>
+    <h2 class="section-title">More than completion and go-to-definition</h2>
+    <p class="section-lead">Diagnostics report only what the analysis is sure of, so a project that compiles stays free of false errors.</p>
+    <div class="grid">
+      <div class="feature">
+        <span class="icon" style="color: var(--violet); background: color-mix(in srgb, var(--violet) 15%, transparent)">&lt;T&gt;</span>
+        <h3>Type inference</h3>
+        <p>Generics, lambdas and overload resolution, behind hover, inlay hints and diagnostics.</p>
+      </div>
+      <div class="feature">
+        <span class="icon" style="color: var(--blue); background: color-mix(in srgb, var(--blue) 15%, transparent)">?.</span>
+        <h3>Data-flow analysis</h3>
+        <p>Smart casts and null safety, so a checked value is known to be non-null.</p>
+      </div>
+      <div class="feature">
+        <span class="icon" style="color: var(--red); background: color-mix(in srgb, var(--red) 15%, transparent)">●</span>
+        <h3>Debugger</h3>
+        <p>Breakpoints in JVM tests and programs, with the values of locals inline, in Zed and VS Code.</p>
+      </div>
+      <div class="feature">
+        <span class="icon" style="color: var(--yellow); background: color-mix(in srgb, var(--yellow) 15%, transparent)">{ }</span>
+        <h3>Decompiler</h3>
+        <p>Libraries without sources open as code: declarations as Kotlin or Java, bodies as Java.</p>
+      </div>
+      <div class="feature">
+        <span class="icon" style="color: var(--orange); background: color-mix(in srgb, var(--orange) 15%, transparent)">≡</span>
+        <h3>ktrs formatter</h3>
+        <p>ktfmt's output, natively in Rust: a file, a range, or a block as its <code>}</code> is typed.</p>
+      </div>
+      <div class="feature">
+        <span class="icon" style="color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent)">⌁</span>
+        <h3>MCP server</h3>
+        <p>Definitions, references, types, outlines and diagnostics from the editor's own analysis, and a debugger the agent drives.</p>
+      </div>
+    </div>
+    <ul class="also">
+      <li>Go to definition into library sources, declaration, type definition, implementation, hover</li>
+      <li>Type and call hierarchies</li>
+      <li>Completion with auto-import, signature help</li>
+      <li>References, document highlight and rename</li>
+      <li>Moving a file updates its package line and its imports</li>
+      <li>Semantic highlighting, inlay type hints, symbols, folding</li>
+      <li>Code lenses: references, overrides, implementations, run a test</li>
+      <li>Diagnostics with quick fixes; organize imports</li>
+      <li>Links in comments and KDoc</li>
+      <li>Gradle tasks: build, clean, test a module</li>
+      <li>Java read for navigation and types</li>
+    </ul>
+  </div>
+</section>
+
+<section id="editors">
+  <div class="wrap">
+    <p class="label">Editors</p>
+    <h2 class="section-title">Its own extension for each editor</h2>
+    <p class="section-lead">Each editor's settings are in its README under <a href="https://github.com/bash-spbu/kotlin-analyzer/tree/main/editors"><code>editors/</code></a>.</p>
+    <div class="card" data-tabs>
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" aria-selected="true">VS Code</button>
+        <button class="tab" role="tab" aria-selected="false">Neovim</button>
+        <button class="tab" role="tab" aria-selected="false">Helix</button>
+        <button class="tab" role="tab" aria-selected="false">Zed</button>
+        <button class="tab" role="tab" aria-selected="false">Claude Code</button>
+      </div>
+      <div class="panel" role="tabpanel">
+        <p>Install the extension from the release; it downloads the server on first use.</p>
+        <div class="code"><pre><code>curl -LO https://github.com/bash-spbu/kotlin-analyzer/releases/download/v1.2.0/kotlin-analyzer-1.2.0.vsix
+code --install-extension kotlin-analyzer-1.2.0.vsix</code></pre></div>
+      </div>
+      <div class="panel" role="tabpanel" hidden>
+        <p>Neovim 0.11+, with <a href="https://github.com/folke/lazy.nvim">lazy.nvim</a>:</p>
+        <div class="code"><pre><code>{
+  "bash-spbu/kotlin-analyzer",
+  ft = { "kotlin", "java" },
+  config = function(plugin)
+    vim.opt.runtimepath:append(plugin.dir .. "/editors/neovim")
+    require("kotlin_analyzer").setup()
+  end,
+}</code></pre></div>
+      </div>
+      <div class="panel" role="tabpanel" hidden>
+        <p>Installs the server into <code>~/.local/bin</code> and adds it to <code>languages.toml</code>:</p>
+        <div class="code"><pre><code>git clone https://github.com/bash-spbu/kotlin-analyzer && kotlin-analyzer/editors/helix/install.sh</code></pre></div>
+      </div>
+      <div class="panel" role="tabpanel" hidden>
+        <div class="code"><pre><code>git clone https://github.com/bash-spbu/kotlin-analyzer</code></pre></div>
+        <p>Then run <em>zed: install dev extension</em> and pick <code>kotlin-analyzer/editors/zed</code>.</p>
+      </div>
+      <div class="panel" role="tabpanel" hidden>
+        <p>With the server on the <code>PATH</code>, add this repository as a plugin marketplace and install the plugin:</p>
+        <div class="code"><pre><code>claude plugin marketplace add bash-spbu/kotlin-analyzer</code></pre></div>
+        <div class="code"><pre><code>claude plugin install kotlin-analyzer@kotlin-analyzer</code></pre></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="agents">
+  <div class="wrap split">
+    <div>
+      <p class="label">Made to be customised</p>
+      <h2 class="section-title">Your AI agent finishes the job</h2>
+      <p>No language server covers every combination of SDK, Kotlin and Gradle versions, build scripts and project conventions, and no editor extension suits everyone. Instead of trying to, the project is laid out so your own agent can adapt the server or an extension to your project quickly and with few tokens. A missing feature usually takes a couple of hundred lines in the right place.</p>
+    </div>
+    <ul class="checklist">
+      <li><strong><a href="https://github.com/bash-spbu/kotlin-analyzer/blob/main/AGENTS.md">AGENTS.md</a></strong>: the working rules</li>
+      <li><strong><a href="https://github.com/bash-spbu/kotlin-analyzer/tree/main/docs/spec">docs/spec/</a></strong>: what every feature does, and when it stays silent</li>
+      <li><strong>editors/*/README.md</strong>: one per editor</li>
+      <li><strong>cargo xtask check</strong> with fixture tests, which tell the agent when a change is right</li>
+    </ul>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <p class="label">Compared</p>
+    <h2 class="section-title">Next to the other Kotlin language servers</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th class="ours">kotlin-analyzer</th><th><a href="https://github.com/Kotlin/kotlin-lsp">JetBrains kotlin-lsp</a></th><th><a href="https://github.com/fwcd/kotlin-language-server">fwcd kotlin-language-server</a></th></tr>
+        </thead>
+        <tbody>
+          <tr><th>Status</th><td class="ours">stable</td><td>alpha</td><td>deprecated by its README in favour of kotlin-lsp</td></tr>
+          <tr><th>Runs as</th><td class="ours">one native binary, no JVM</td><td>a JVM application built on IntelliJ IDEA</td><td>a JVM application built on the Kotlin compiler</td></tr>
+          <tr><th>Source</th><td class="ours">open, Apache-2.0</td><td>partly closed source, Apache-2.0</td><td>open, MIT</td></tr>
+          <tr><th>Multiplatform</th><td class="ours">yes (<code>expect</code>/<code>actual</code>, per source set)</td><td>planned</td><td>no</td></tr>
+          <tr><th>Android</th><td class="ours">yes (variants, SDK, <code>R</code>)</td><td>experimental</td><td>no</td></tr>
+          <tr><th>Build systems</th><td class="ours">Gradle; Maven; others by directory layout</td><td>Gradle, Maven</td><td>Gradle, Maven</td></tr>
+          <tr><th>Own extensions</th><td class="ours">VS Code, Neovim, Helix, Zed, Claude Code</td><td>VS Code; scripts for others</td><td>VS Code</td></tr>
+          <tr><th>Diagnostics</th><td class="ours">only what it is sure of: imports, calls, types and returns, nullability, overrides, <code>when</code>, casts, deprecation and opt-in, packages</td><td>the full compiler's, with IntelliJ's quick fixes</td><td>the compiler's</td></tr>
+          <tr><th>Refactorings</th><td class="ours">rename, moving a file (its package and imports follow), organize imports, formatting (ktrs or ktfmt)</td><td>rename, formatting, organize imports</td><td>rename</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Choose kotlin-analyzer for large or multiplatform projects, low memory, or an editor other than VS Code, and when you want to change the server yourself or with an agent. Choose JetBrains' server for a JVM project where you want every compiler error and more quick fixes.</p>
+  </div>
+</section>
+
+<section id="benchmarks">
+  <div class="wrap">
+    <p class="label">Benchmarks</p>
+    <h2 class="section-title">Measured on three large open-source projects</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th><a href="https://github.com/ktorio/ktor">ktor</a></th><th><a href="https://github.com/android/nowinandroid">nowinandroid</a></th><th><a href="https://github.com/JetBrains/kotlinconf-app">kotlinconf-app</a></th></tr>
+        </thead>
+        <tbody>
+          <tr><th>Kind</th><td>Multiplatform library</td><td>Android app</td><td>Multiplatform app</td></tr>
+          <tr><th>Kotlin files / modules</th><td>2,344 / 137</td><td>281 / 45</td><td>260 / 10</td></tr>
+          <tr><th>Workspace load</th><td>2.6 s</td><td>1.9 s</td><td>0.5 s</td></tr>
+          <tr><th>Memory after a session</th><td>203 MB</td><td>168 MB</td><td>116 MB</td></tr>
+          <tr><th>Values with a known type</th><td>97.1%</td><td>97.6%</td><td>96.4%</td></tr>
+          <tr><th>Edit → fresh diagnostics, p50 / p95</th><td>2.0 / 20 ms</td><td>1.9 / 6 ms</td><td>2.1 / 13 ms</td></tr>
+          <tr><th>Hover, p50 / p95</th><td>0.1 / 3.9 ms</td><td>0.1 / 38 ms</td><td>0.1 / 7.0 ms</td></tr>
+          <tr><th>Go to definition, p50 / p95</th><td>0.1 / 2.3 ms</td><td>0.1 / 19 ms</td><td>0.1 / 4.1 ms</td></tr>
+          <tr><th>Completion, p50 / p95</th><td>5 / 22 ms</td><td>7 / 23 ms</td><td>5 / 12 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Version 1.1.0 on an Apple M4 Pro with 24 GB RAM, over stdio, the way an editor talks to the server. Gradle's own time is not counted. Method and script: <a href="https://github.com/bash-spbu/kotlin-analyzer#benchmarks">README → Benchmarks</a>.</p>
+  </div>
+</section>
+
+<section id="tested">
+  <div class="wrap">
+    <p class="label">Tested on</p>
+    <h2 class="section-title">Expected to work out of the box</h2>
+    <div class="tested">
+      <div class="feature"><h3><span class="dot" style="background: var(--violet)"></span>Kotlin/JVM backends</h3><p>Eight large private Spring Boot monorepos built with Gradle, 260 to 8,400 files each, kept at zero false errors.</p></div>
+      <div class="feature"><h3><span class="dot" style="background: var(--green)"></span>Android</h3><p><a href="https://github.com/android/nowinandroid">nowinandroid</a> (Compose, Hilt, flavours) with AGP 9.3.</p></div>
+      <div class="feature"><h3><span class="dot" style="background: var(--magenta)"></span>Kotlin Multiplatform</h3><p><a href="https://github.com/JetBrains/kotlinconf-app">kotlinconf-app</a> and <a href="https://github.com/ktorio/ktor">ktor</a>: JVM, JS, Wasm and Native targets, <code>expect</code>/<code>actual</code>.</p></div>
+      <div class="feature"><h3><span class="dot" style="background: var(--cyan)"></span>Toolchain and editors</h3><p>Gradle 9.x with the Kotlin DSL, Kotlin 2.3–2.5, JDK 21 and 25; VS Code, Neovim, Helix and Zed. Maven: tried on four open-source builds.</p></div>
+    </div>
+    <p class="note">Not yet tried in an editor: Linux and Windows builds (released and tested in CI), Kotlin/JS, Wasm and Native libraries, old toolchains. See <a href="https://github.com/bash-spbu/kotlin-analyzer#not-tested">Not tested</a>.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>kotlin-analyzer · Apache License 2.0</span>
+    <div class="links">
+      <a href="https://github.com/bash-spbu/kotlin-analyzer">GitHub</a>
+      <a href="https://github.com/bash-spbu/kotlin-analyzer/releases">Releases</a>
+      <a href="https://github.com/bash-spbu/kotlin-analyzer#reporting-issues">Report an issue</a>
+      <a href="https://github.com/bash-spbu/kotlin-analyzer/tree/main/docs/spec">Spec</a>
+    </div>
+  </div>
+</footer>
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <defs>
+    <g id="gear-shape" fill="currentColor">
+      <rect x="-5" y="-30" width="10" height="13" rx="2"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(45)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(90)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(135)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(180)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(225)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(270)"/>
+      <rect x="-5" y="-30" width="10" height="13" rx="2" transform="rotate(315)"/>
+      <path d="M0 -20 A20 20 0 1 0 0 20 A20 20 0 1 0 0 -20 Z M0 -8 A8 8 0 1 1 0 8 A8 8 0 1 1 0 -8 Z" fill-rule="evenodd"/>
+    </g>
+  </defs>
+</svg>
+
+<script>
+  const root = document.documentElement;
+
+  function currentTheme() {
+    if (root.dataset.theme) return root.dataset.theme;
+    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  document.querySelector(".theme-toggle").addEventListener("click", () => {
+    const next = currentTheme() === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch (error) {}
+  });
+
+  for (const card of document.querySelectorAll("[data-tabs]")) {
+    const tabs = [...card.querySelectorAll(".tab")];
+    const panels = [...card.querySelectorAll(".panel")];
+    tabs.forEach((tab, index) => tab.addEventListener("click", () => {
+      tabs.forEach((other, otherIndex) => other.setAttribute("aria-selected", String(otherIndex === index)));
+      panels.forEach((panel, panelIndex) => { panel.hidden = panelIndex !== index; });
+    }));
+  }
+
+  for (const block of document.querySelectorAll(".code")) {
+    const button = document.createElement("button");
+    button.className = "copy";
+    button.type = "button";
+    button.textContent = "Copy";
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(block.querySelector("code").textContent);
+        button.textContent = "Copied";
+      } catch (error) {
+        button.textContent = "Select and copy";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    });
+    block.appendChild(button);
+  }
+</script>
+</body>
+</html>

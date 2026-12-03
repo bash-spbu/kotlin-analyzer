@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="kotlin-analyzer: a lightweight Kotlin language server in Rust, built like rust-analyzer, with type inference, data-flow analysis, a debugger, a decompiler, the ktrs formatter and an MCP server built in. It runs on macOS, Linux and Windows, reads Gradle and Maven builds, and serves many large projects (ktor, Spring backends, nowinandroid, kotlinconf-app) with sub-millisecond hover, a 2.5-second load and about 200 MB of memory, through extensions for Zed, VS Code, Neovim and Helix, and your AI agent adapts it to your project in a few hundred lines.">
+  <img src="docs/banner.svg" width="100%" alt="kotlin-analyzer: a lightweight Kotlin language server in Rust, built like rust-analyzer, with type inference, data-flow analysis, a debugger, a decompiler, the ktrs formatter and an MCP server built in. It runs on macOS, Linux and Windows, reads Gradle and Maven builds, and serves many large projects (ktor, Spring backends, nowinandroid, kotlinconf-app) with sub-millisecond hover, a 2.6-second load and about 200 MB of memory, through extensions for Zed, VS Code, Neovim, Helix and Claude Code, and your AI agent adapts it to your project in a few hundred lines.">
 </p>
 
 # kotlin-analyzer
@@ -22,7 +22,7 @@ listed under [Tested on](#tested-on).
   of a millisecond, and diagnostics come back a few milliseconds after an edit
   (see [Benchmarks](#benchmarks)).
 - **Low resource use, even on large projects:** no JVM of its own (Gradle or Maven runs once, to
-  export the build's model) and no background compiler. ktor's 2,300 files load in about 2.5 seconds and stay at about
+  export the build's model) and no background compiler. ktor's 2,300 files load in about 2.6 seconds and stay at about
   200 MB.
 - **Made to be customised by AI agents.** No language server can cover every
   combination of SDK, Kotlin and Gradle versions, build scripts and project
@@ -39,27 +39,34 @@ listed under [Tested on](#tested-on).
     change is right.
 
 Features:
-- go-to definition (into library sources), implementation, hover;
+- go-to definition (into library sources), declaration, type definition,
+  implementation, hover;
+- type and call hierarchies;
 - completion with auto-import, signature help;
-- references and rename;
-- semantic highlighting, inlay type hints, symbols, folding, expand
-  selection;
-- code lenses: reference counts, and running a test or a test class with
-  Gradle;
+- references, document highlight and rename; renaming or moving a file
+  updates its `package` line and the imports of it;
+- semantic highlighting, inlay type hints, symbols (library classes too),
+  folding, expand selection, links in comments and KDoc;
+- code lenses: reference counts, overrides and implementations, and
+  running a test or a test class (Gradle builds);
 - type inference (generics, lambdas, overload resolution) and data-flow
   analysis (smart casts, null safety) behind hover, inlay hints and
   diagnostics;
-- diagnostics with quick fixes, which report only what they are sure of;
+- diagnostics with quick fixes, which report only what they are sure of,
+  and the source actions "Organize imports" and "Fix the imports and the
+  package line";
 - formatting by ktrs (ktfmt's output, natively) or ktfmt, which the editor
-  extensions download;
+  extensions download: a file, a range, or a block as its `}` is typed;
 - an MCP server for coding agents (`kotlin-analyzer mcp`): definitions,
   references, types, outlines and diagnostics from the editor's own
-  analysis, in git worktrees too;
+  analysis, in git worktrees too, and a debugger the agent drives
+  (breakpoints, steps, variables);
 - a debugger for JVM tests and programs (`kotlin-analyzer dap`), in Zed
-  and VS Code;
+  and VS Code, with the values of locals inline;
 - libraries without sources open decompiled: declarations as Kotlin or
   Java, bodies as Java;
-- Gradle tasks in every editor (build, clean, test a module).
+- Gradle tasks (build, clean, test a module) in Zed, VS Code, Neovim and
+  Helix.
 
 ### Compared with other Kotlin language servers
 
@@ -72,13 +79,13 @@ Features:
 | Android | yes (variants, SDK, `R`) | experimental | no |
 | Build systems | Gradle; Maven (modules from the POMs, libraries from `mvn`); others by directory layout | Gradle, Maven | Gradle, Maven |
 | Editors with its own extension | VS Code, Neovim, Helix, Zed, Claude Code | VS Code; scripts for others | VS Code |
-| Diagnostics | only what it is sure of: imports, calls, nullability, `when`, packages | the full compiler's, with IntelliJ's quick fixes | the compiler's |
-| Refactorings | rename, formatting (ktrs or ktfmt) | rename, formatting, organize imports | rename |
+| Diagnostics | only what it is sure of: imports, calls, types and returns, nullability, overrides, `when`, casts, deprecation and opt-in, packages | the full compiler's, with IntelliJ's quick fixes | the compiler's |
+| Refactorings | rename, moving a file (its package and imports follow), organize imports, formatting (ktrs or ktfmt) | rename, formatting, organize imports | rename |
 
 Choose kotlin-analyzer for large or multiplatform projects, low memory, or
 an editor other than VS Code, and when you want to change the server
 yourself or with an agent. Choose JetBrains' server for a JVM project where
-you want every compiler error, organize imports and more quick fixes.
+you want every compiler error and more quick fixes.
 
 ### Tested on
 
@@ -107,7 +114,8 @@ These may need work; your agent can usually add it (see above):
   and older.
 - **Maven:** modules, source directories and module dependencies are read
   from the POMs; libraries come from Maven itself, run once in the
-  background (`mvn dependency:go-offline dependency:tree`, the build's
+  background (`dependency:tree`, `help:evaluate` for the local repository,
+  then `dependency:go-offline`, each plugin at a pinned version; the build's
   `mvnw` when it has one). Tried on four open-source builds, not yet on
   everyday work. A module whose libraries Maven couldn't resolve gets a
   partial classpath, and the checks that need the missing ones stay silent.
@@ -199,7 +207,7 @@ Each editor's settings are in its README under
 
 ## Benchmarks
 
-The server was measured on three large open-source Kotlin projects, each
+Version 1.1.0 was measured on three large open-source Kotlin projects, each
 with the model its Gradle build exports (Gradle's own time is not counted):
 
 | | [ktor](https://github.com/ktorio/ktor) `07bb933` | [nowinandroid](https://github.com/android/nowinandroid) `2982e63` | [kotlinconf-app](https://github.com/JetBrains/kotlinconf-app) `146e891` |
