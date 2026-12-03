@@ -1108,7 +1108,10 @@ impl GlobalState {
         let plan = match plan {
             Ok(plan) => plan,
             Err(_cancelled) => {
-                self.answer_check(request, handlers::pull_cancelled);
+                self.answer_check(request, |id| {
+                    handlers::CancelledAnswer::of(request::WorkspaceDiagnosticRequest::METHOD)
+                        .to(id)
+                });
                 return;
             }
         };
@@ -1148,7 +1151,10 @@ impl GlobalState {
             }
             Err(_cancelled) => {
                 self.workspace_checks.remove(&request);
-                self.answer_check(request, handlers::pull_cancelled);
+                self.answer_check(request, |id| {
+                    handlers::CancelledAnswer::of(request::WorkspaceDiagnosticRequest::METHOD)
+                        .to(id)
+                });
             }
         }
     }

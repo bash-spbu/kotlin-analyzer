@@ -10,7 +10,7 @@ use lsp_types::request::{
     DocumentLinkResolve, DocumentSymbolRequest, GotoDeclaration, GotoDefinition,
     GotoImplementation, GotoTypeDefinition, HoverRequest, InlayHintRequest,
     InlayHintResolveRequest, InlineValueRequest, Request as _, SelectionRangeRequest,
-    WorkspaceSymbolRequest, WorkspaceSymbolResolve,
+    WorkspaceDiagnosticRequest, WorkspaceSymbolRequest, WorkspaceSymbolResolve,
 };
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, GotoDefinitionResponse, Location,
@@ -155,6 +155,7 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
         return Response::new_ok(request.id, "slow");
     }
     let id = request.id.clone();
+    let method = request.method.clone();
     let result =
         match request.method.as_str() {
             GotoDefinition::METHOD => {
@@ -199,11 +200,8 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
             SelectionRangeRequest::METHOD => params::<SelectionRangeRequest>(request)
                 .map(|params| selection_ranges(&snapshot, &params.positions)),
             method if editing::handles(method) => editing::handle(&snapshot, request),
-            DocumentDiagnosticRequest::METHOD => {
-                let result = params::<DocumentDiagnosticRequest>(request)
-                    .map(|params| super::pull_diagnostics::document(&snapshot, params));
-                return pull_response(id, result);
-            }
+            DocumentDiagnosticRequest::METHOD => params::<DocumentDiagnosticRequest>(request)
+                .map(|params| super::pull_diagnostics::document(&snapshot, params)),
             method if super::code_lens::METHODS.contains(&method) => {
                 Ok(super::code_lens::handle(&snapshot, method, &request.params))
             }
@@ -218,50 +216,62 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
                 );
             }
         };
-    response(id, result)
+    response(&method, id, result)
 }
 
-/// The response to a request with `result`: its value, "content modified"
-/// when an edit cancelled it, or its parameters' error.
-pub(super) fn response(
+/// The response to a `method` request with `result`: its value, the
+/// [`CancelledAnswer`] when an edit or a load cancelled it, or its
+/// parameters' error.
+fn response(
+    method: &str,
     id: lsp_server::RequestId,
     result: Result<Cancellable<serde_json::Value>, String>,
 ) -> Response {
     match result {
         Ok(Ok(value)) => Response::new_ok(id, value),
-        Ok(Err(_cancelled)) => Response::new_err(
-            id,
-            ErrorCode::ContentModified as i32,
-            "content modified".to_owned(),
-        ),
+        Ok(Err(_cancelled)) => CancelledAnswer::of(method).to(id),
         Err(error) => Response::new_err(id, ErrorCode::InvalidParams as i32, error),
     }
 }
 
-/// The response to a diagnostic pull with `result`: as [`response`], but a
-/// pull an edit or a load cancelled is [`pull_cancelled`].
-fn pull_response(
-    id: lsp_server::RequestId,
-    result: Result<Cancellable<serde_json::Value>, String>,
-) -> Response {
-    match result {
-        Ok(Err(_cancelled)) => pull_cancelled(id),
-        answered => response(id, answered),
-    }
+/// How a request an edit or a load cancelled is answered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CancelledAnswer {
+    /// "content modified": the client decides whether to ask again.
+    ContentModified,
+    /// "server cancelled, pull again", for a diagnostic pull: a client asks
+    /// a cancelled pull again only on this (LSP 3.17). On "content
+    /// modified" Neovim drops it, and the file shows no diagnostics until
+    /// it's edited.
+    PullAgain,
 }
 
-/// The answer to a diagnostic pull an edit or a load cancelled: "server
-/// cancelled, pull again". A client asks a cancelled pull again only on
-/// this (LSP 3.17); on "content modified" Neovim drops it, and the file
-/// shows no diagnostics until it's edited.
-pub(super) fn pull_cancelled(id: lsp_server::RequestId) -> Response {
-    Response {
-        id,
-        response_result: Err(lsp_server::ResponseError {
-            code: ErrorCode::ServerCancelled as i32,
-            message: "cancelled by a change; pull again".to_owned(),
-            data: Some(serde_json::json!({ "retriggerRequest": true })),
-        }),
+impl CancelledAnswer {
+    pub(super) fn of(method: &str) -> CancelledAnswer {
+        match method {
+            DocumentDiagnosticRequest::METHOD | WorkspaceDiagnosticRequest::METHOD => {
+                CancelledAnswer::PullAgain
+            }
+            _ => CancelledAnswer::ContentModified,
+        }
+    }
+
+    pub(super) fn to(self, id: lsp_server::RequestId) -> Response {
+        match self {
+            CancelledAnswer::ContentModified => Response::new_err(
+                id,
+                ErrorCode::ContentModified as i32,
+                "content modified".to_owned(),
+            ),
+            CancelledAnswer::PullAgain => Response {
+                id,
+                response_result: Err(lsp_server::ResponseError {
+                    code: ErrorCode::ServerCancelled as i32,
+                    message: "cancelled by a change; pull again".to_owned(),
+                    data: Some(serde_json::json!({ "retriggerRequest": true })),
+                }),
+            },
+        }
     }
 }
 
@@ -513,11 +523,7 @@ pub(super) fn will_rename_files(
         });
     match edit {
         Ok(edit) => Response::new_ok(id, edit),
-        Err(_cancelled) => Response::new_err(
-            id,
-            ErrorCode::ContentModified as i32,
-            "content modified".to_owned(),
-        ),
+        Err(_cancelled) => CancelledAnswer::ContentModified.to(id),
     }
 }
 
@@ -865,23 +871,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cancelled_diagnostic_pull_is_asked_again_and_another_cancelled_request_is_content_modified()
-     {
-        let cancelled = || Ok(Err(ide::Cancelled::PendingWrite));
-        let pull = pull_response(lsp_server::RequestId::from(1), cancelled());
+    fn a_cancelled_document_diagnostic_pull_is_asked_again() {
+        let cancelled = Ok(Err(ide::Cancelled::PendingWrite));
+        let pull = response(
+            DocumentDiagnosticRequest::METHOD,
+            lsp_server::RequestId::from(1),
+            cancelled,
+        );
         let error = pull.response_result.unwrap_err();
         assert_eq!(error.code, ErrorCode::ServerCancelled as i32);
         assert_eq!(error.data.unwrap()["retriggerRequest"], true);
 
-        let hover = response(lsp_server::RequestId::from(2), cancelled());
+        let answered = response(
+            DocumentDiagnosticRequest::METHOD,
+            lsp_server::RequestId::from(2),
+            Ok(Ok(serde_json::json!({ "kind": "full", "items": [] }))),
+        );
+        assert_eq!(answered.response_result.unwrap()["kind"], "full");
+    }
+
+    #[test]
+    fn another_cancelled_request_is_content_modified() {
+        let cancelled = Ok(Err(ide::Cancelled::PendingWrite));
+        let hover = response(
+            HoverRequest::METHOD,
+            lsp_server::RequestId::from(1),
+            cancelled,
+        );
         assert_eq!(
             hover.response_result.unwrap_err().code,
             ErrorCode::ContentModified as i32
         );
-        let answered = pull_response(
-            lsp_server::RequestId::from(3),
-            Ok(Ok(serde_json::json!({ "kind": "full", "items": [] }))),
-        );
-        assert_eq!(answered.response_result.unwrap()["kind"], "full");
     }
 }
