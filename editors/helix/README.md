@@ -28,9 +28,9 @@ Options:
 
 Check the result with `hx --health kotlin`.
 
-Open a file inside a Gradle build. Helix starts the server in the outermost
-directory with a `settings.gradle(.kts)` or `build.gradle(.kts)`, up to the
-version-control root. The server then exports the build's model in the
+Open a file inside a Gradle or Maven build. Helix starts the server in the
+outermost directory with a `settings.gradle(.kts)`, `build.gradle(.kts)` or
+`pom.xml`, up to the version-control root. The server then exports the build's model in the
 background.
 
 ## Gradle

@@ -7,13 +7,14 @@ command = "kotlin-analyzer"
 config = { diagnostics = { disabled = [], experimental = false }, gradleExport = true, mavenExport = true }
 
 # Helix starts the server in the outermost directory holding one of `roots`
-# (up to the workspace's version-control root): the Gradle build's root.
+# (up to the workspace's version-control root): the Gradle or Maven build's
+# root.
 [[language]]
 name = "kotlin"
-roots = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]
+roots = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"]
 language-servers = ["kotlin-analyzer"]
 
 [[language]]
 name = "java"
-roots = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]
+roots = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"]
 language-servers = ["kotlin-analyzer"]

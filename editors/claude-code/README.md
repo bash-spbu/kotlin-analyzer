@@ -25,5 +25,5 @@ claude plugin install kotlin-analyzer@kotlin-analyzer
 Restart Claude Code. Disable other Kotlin language server plugins (such as
 `kotlin-lsp`), so that one server answers for `.kt` files.
 
-The server reads the project's model from its Gradle build, the same as in an
-editor: see the [main README](../../README.md).
+The server reads the project's model from its Gradle or Maven build, the
+same as in an editor: see the [main README](../../README.md).

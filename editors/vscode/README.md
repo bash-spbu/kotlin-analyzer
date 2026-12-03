@@ -78,9 +78,9 @@ implementations* over members and classes peek at what they override and
 what implements them. *Expand Selection*
 (`⌃⇧⌘→`) grows through the server's syntax-aware ranges.
 
-Open the Gradle build's root folder. The server exports the build's model
-in the background, then reloads; until then it works from the directory
-layout.
+Open the Gradle or Maven build's root folder. The server exports the
+build's model in the background, then reloads; until then it works from the
+directory layout.
 
 ## Profiling
 

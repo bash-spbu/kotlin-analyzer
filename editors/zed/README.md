@@ -248,7 +248,8 @@ on the `PATH`). These settings may also go in `initialization_options`.
 On opening a Gradle build, the server exports the build's model (modules,
 source sets, exact libraries, JDK) in the background with its bundled init
 script, into its cache — nothing is written to the project except Gradle's
-own `build/` output. Until that finishes, it works from the directory layout.
+own `build/` output. A Maven build's modules come from its POMs, and its
+libraries from Maven, run the same way. Until that finishes, it works from the directory layout.
 
 Semantic tokens (`"semantic_tokens": "combined"` per language) add what the
 grammar can't tell: properties vs. locals vs. parameters, with the modifiers

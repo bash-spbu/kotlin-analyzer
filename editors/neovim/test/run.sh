@@ -57,5 +57,6 @@ run() {
         -l "$plugin/test/checks.lua" "$@"
 }
 run good targets
+run good roots
 run good downloads "$workspace"
 run tampered tampered

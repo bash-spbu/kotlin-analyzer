@@ -5,6 +5,7 @@
 --                                      diagnostics, hover, definition, reload
 --   checks.lua tampered                a release whose checksum is wrong is
 --                                      refused and leaves no binary
+--   checks.lua roots                   which directory a buffer's server opens
 
 local PATIENCE_MILLISECONDS = 60000
 
@@ -219,8 +220,54 @@ local function targets()
   end)
 end
 
+local function roots()
+  local root = require("kotlin_analyzer.root")
+  local folder = vim.fn.tempname()
+  vim.fn.mkdir(folder, "p")
+  folder = vim.uv.fs_realpath(folder)
+  local function write(relative)
+    local path = vim.fs.joinpath(folder, relative)
+    vim.fn.mkdir(vim.fs.dirname(path), "p")
+    vim.fn.writefile({}, path)
+  end
+  local function root_of(relative)
+    local buffer = vim.fn.bufadd(vim.fs.joinpath(folder, relative))
+    return root.of(buffer)
+  end
+  write(".git/HEAD")
+  write("shop/pom.xml")
+  write("shop/core/pom.xml")
+  write("shop/core/src/main/kotlin/Order.kt")
+  write("billing/core/pom.xml")
+  write("billing/core/src/main/kotlin/Bill.kt")
+  write("gradle/settings.gradle.kts")
+  write("gradle/app/pom.xml")
+  write("gradle/app/src/main/kotlin/App.kt")
+  write("notes/Notes.kt")
+
+  check("a Maven module opens its aggregator's root, not the module", function()
+    local opened = root_of("shop/core/src/main/kotlin/Order.kt")
+    assert(opened == vim.fs.joinpath(folder, "shop"), opened)
+  end)
+  check("a Maven build whose parent directory has no pom.xml is its own root", function()
+    local opened = root_of("billing/core/src/main/kotlin/Bill.kt")
+    assert(opened == vim.fs.joinpath(folder, "billing/core"), opened)
+  end)
+  check("a Gradle settings file wins over a pom.xml in a module", function()
+    local opened = root_of("gradle/app/src/main/kotlin/App.kt")
+    assert(opened == vim.fs.joinpath(folder, "gradle"), opened)
+  end)
+  check("outside every build the version-control root opens", function()
+    local opened = root_of("notes/Notes.kt")
+    assert(opened == folder, opened)
+  end)
+  vim.fn.delete(folder, "rf")
+end
+
 if scenario == "targets" then
   targets()
+elseif scenario == "roots" then
+  roots()
 elseif scenario == "downloads" then
   downloads()
 elseif scenario == "tampered" then

@@ -8,7 +8,8 @@ A self-contained, lightweight Kotlin language server (Kotlin LSP) written in
 Rust, built the way
 [rust-analyzer](https://github.com/rust-lang/rust-analyzer) is, with its own
 extensions for VS Code, Neovim, Helix, Zed and Claude Code. It reads Kotlin
-JVM, Kotlin Multiplatform and Android projects from their Gradle build, and
+JVM, Kotlin Multiplatform and Android projects from their Gradle build, Kotlin
+JVM projects from their Maven build, and
 Java for navigation and types. It is an alternative to JetBrains'
 [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp) and to
 [kotlin-language-server](https://github.com/fwcd/kotlin-language-server):

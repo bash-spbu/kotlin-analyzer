@@ -60,8 +60,9 @@ The server already on the `PATH` is enough without `setup()`: the plugin's
 vim.lsp.enable("kotlin_analyzer")
 ```
 
-The server opens the Gradle build's root: the nearest directory with a
-`settings.gradle(.kts)`, else the git root. It exports the build's model in
+The server opens the build's root: the nearest directory with a
+`settings.gradle(.kts)`; else, for Maven, the nearest directory with a
+`pom.xml` and each parent above it that has one too; else the git root. It exports the build's model in
 the background.
 
 ## Settings
@@ -133,5 +134,5 @@ the `PATH`. It serves `target/release/kotlin-analyzer` as the release, so build
 that first. The run checks:
 
 - the download, and the refusal of a tampered release;
-- that the server opens the build's root;
+- that the server opens the build's root (Gradle's or Maven's);
 - diagnostics, hover, definition and reload.

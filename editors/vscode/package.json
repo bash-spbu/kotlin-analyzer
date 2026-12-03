@@ -23,7 +23,8 @@
     "onLanguage:java",
     "workspaceContains:settings.gradle.kts",
     "workspaceContains:settings.gradle",
-    "workspaceContains:build.gradle.kts"
+    "workspaceContains:build.gradle.kts",
+    "workspaceContains:pom.xml"
   ],
   "contributes": {
     "languages": [
