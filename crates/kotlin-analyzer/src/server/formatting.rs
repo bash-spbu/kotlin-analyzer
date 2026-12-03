@@ -366,11 +366,7 @@ pub(super) fn handle(snapshot: Snapshot, request: Request) -> Response {
         Ok(Answer::Failed(message)) => {
             Response::new_err(id, ErrorCode::RequestFailed as i32, message)
         }
-        Err(_cancelled) => Response::new_err(
-            id,
-            ErrorCode::ContentModified as i32,
-            "content modified".to_owned(),
-        ),
+        Err(_cancelled) => super::handlers::CancelledAnswer::ContentModified.to(id),
     }
 }
 

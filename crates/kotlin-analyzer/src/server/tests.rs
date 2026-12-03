@@ -2600,3 +2600,63 @@ fn a_workspace_diagnostic_pull_an_edit_cancels_is_asked_again() {
         assert_eq!(error.data.unwrap()["retriggerRequest"], true);
     }
 }
+
+/// A client that supports every refresh the server asks for, beside
+/// diagnostics: tokens, inlay hints and code lenses.
+fn refreshing_client(root: &Path) -> Client {
+    Client::start_offering(
+        root,
+        json!({ "gradleExport": false, "mavenExport": false }),
+        json!({ "workspace": {
+            "inlayHint": { "refreshSupport": true },
+            "codeLens": { "refreshSupport": true },
+        } }),
+    )
+    .0
+}
+
+const REFRESHES: [&str; 3] = [
+    "workspace/semanticTokens/refresh",
+    "workspace/inlayHint/refresh",
+    "workspace/codeLens/refresh",
+];
+
+#[test]
+fn a_load_asks_the_client_to_request_tokens_hints_and_lenses_again() {
+    let root = workspace("load-refreshes");
+    let mut client = refreshing_client(&root);
+    client.wait_for_load(1);
+    for refresh in REFRESHES {
+        client.wait_for_server_request(refresh);
+    }
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_source_changed_on_disk_asks_the_client_to_request_tokens_hints_and_lenses_again() {
+    let root = workspace("disk-refreshes");
+    let sources = root.join("src/main/kotlin/app");
+    let mut client = refreshing_client(&root);
+    client.wait_for_server_request("client/registerCapability");
+    client.wait_for_load(1);
+    for refresh in REFRESHES {
+        client.wait_for_server_request(refresh);
+    }
+    client.server_requests.clear();
+
+    // What an open file shows (a type, a reference count) may come from
+    // the changed one, and a request the change cancelled isn't asked
+    // again by the client on its own.
+    let added = sources.join("Added.kt");
+    std::fs::write(&added, "package app\nclass Added\n").unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&added), "type": 1 }] }),
+    );
+    for refresh in REFRESHES {
+        client.wait_for_server_request(refresh);
+    }
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}

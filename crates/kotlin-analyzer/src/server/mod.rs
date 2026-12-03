@@ -1672,6 +1672,9 @@ impl GlobalState {
             .emit();
         self.apply_vfs_changes();
         self.update_diagnostics(self.open_documents.keys().copied().collect());
+        if sources > 0 {
+            self.ask_for_refreshes();
+        }
         if model_changed {
             self.start_loading();
         }
@@ -1818,8 +1821,11 @@ impl GlobalState {
         a_folders_model || self.project_json.as_deref() == Some(path)
     }
 
-    /// Tokens and hints the client asked for while loading were computed
-    /// without the libraries: it's asked to request them again.
+    /// The client is asked to request tokens, hints and lenses again: after
+    /// a load (those asked for while loading were computed without the
+    /// libraries) and after sources changed on disk (an open file's types
+    /// and reference counts may come from them). Either may have cancelled
+    /// a request, which a client asks again only on its own edits.
     fn ask_for_refreshes(&mut self) {
         if self.refreshes.semantic_tokens {
             self.send_request::<request::SemanticTokensRefresh>(());

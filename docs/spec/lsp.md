@@ -30,7 +30,12 @@ workspace's diagnostics just after a load — `kotlin-analyzer: All set` (`N fil
 left to wait for`) shows for 3 s under `kotlin-analyzer/ready/<n>`, once
 per load. Requests that need the workspace answer
 empty until it has loaded; once it has, the client is asked to refresh
-semantic tokens and inlay hints (when it supports `refresh`).
+semantic tokens, inlay hints and code lenses (each when it supports
+`refresh`) — and again whenever a source file changes on disk
+(`workspace/didChangeWatchedFiles` with a file not open in the editor), as
+an open file's types and reference counts may come from it. A load or such
+a change cancels a request being answered ("content modified"), and a
+client asks one again on its own only after its own edits.
 
 The server asks the client to watch `**/*.kt`, `**/*.java`, the Gradle
 build files and the model file (`workspace/didChangeWatchedFiles`, when the
