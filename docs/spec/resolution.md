@@ -172,6 +172,16 @@ module's) keeps its declared type; an `open` one, or one read from a
 nullability: a Java class may override a Kotlin property's getter
 (`getMessage()` of a Java exception for `Throwable.message`).
 
+A property with an explicit backing field (`val items: List<String>` with
+`field = mutableListOf()` on the line after it) has the field's type where
+it is private — in its class's body, nested and inner classes and lambdas
+included, or for a top-level property in its file — and its own type
+elsewhere. The field's type is the one written (`field: Int = 0`), else its
+initializer's, inferred as a value of the property's type
+(`mutableListOf()` is a `MutableList<String>`). Not where a getter decides
+what it returns: a written one, or an override of an `open` or `abstract`
+property. `field` in its accessors has the field's type.
+
 ## Types in bodies
 
 Every expression gets a type, or none known. What isn't known is one of two

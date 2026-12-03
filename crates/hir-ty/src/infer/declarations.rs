@@ -1341,19 +1341,61 @@ impl<'db> Inferrer<'db> {
         let initialized = self
             .property_initializer(node, written.as_ref())
             .map(|initialized| initialized.ty);
+        let field = self.explicit_backing_field(node, written.as_ref());
         self.pop_scope();
         let stored = written.clone().or(initialized.clone());
+        // `field` in its accessors is the field declared, else the value
+        // the property stores.
+        let field_in_accessors = field.clone().or(stored.clone());
         let mut from_getter = None;
         for accessor in accessors(node) {
             match accessor.kind() {
-                "getter" => from_getter = self.getter(accessor, stored.as_ref()),
-                _ => self.setter(accessor, stored.as_ref()),
+                "getter" => from_getter = self.getter(accessor, field_in_accessors.as_ref()),
+                _ => self.setter(accessor, field_in_accessors.as_ref()),
             }
         }
         if pushed_receiver {
             self.pop_receiver();
         }
-        stored.or(from_getter).unwrap_or(Ty::Unknown)
+        stored.or(field).or(from_getter).unwrap_or(Ty::Unknown)
+    }
+
+    /// The type of the backing field `property` declares (`field = …`):
+    /// written (`field: Int = 0`), else its initializer's, inferred as a
+    /// value of the property's type `written` (`mutableListOf()` is a
+    /// `MutableList<String>` for a `List<String>`). `None` without one.
+    fn explicit_backing_field(
+        &mut self,
+        property: SyntaxNode<'_>,
+        written: Option<&Ty>,
+    ) -> Option<Ty> {
+        let field = PropertyDeclaration::new_unchecked(property).backing_field()?;
+        let field_written = field.type_node().map(|node| self.written_type(node));
+        let initialized = field.initializer().map(|initializer| match &field_written {
+            Some(field_written) => self.required(
+                initializer,
+                Some(field_written),
+                Requirement::new(super::MismatchSite::Initializer, field_written),
+            ),
+            None => self.expression(initializer, written),
+        });
+        field_written.or(initialized)
+    }
+
+    /// The type of the backing field the property at `range` declares;
+    /// `None` without one (see [`super::backing_field_type`]).
+    pub(crate) fn backing_field_type(&mut self, range: TextRange) -> Option<Ty> {
+        let root = self.parse.root();
+        let node = root
+            .descendant_for_byte_range(range.start as usize, range.end as usize)
+            .and_then(|found| ancestor_spanning(found, range))
+            .filter(|node| node.kind() == "property_declaration")?;
+        self.enter_enclosing_classes(node);
+        let (receiver_type, written) = self.property_types(node);
+        if let Some(receiver) = receiver_type {
+            self.push_receiver(receiver, None);
+        }
+        self.explicit_backing_field(node, written.as_ref())
     }
 
     /// A getter's body, with `field` in scope; an expression body's type
@@ -1428,8 +1470,12 @@ impl<'db> Inferrer<'db> {
                     let delegate_type = self.expression(delegate, None);
                     return Some(Initialized::value(self.delegated_type(&delegate_type)));
                 }
-                "getter" | "setter" | "modifiers" | "type_constraints" | "binding_pattern_kind" => {
-                }
+                "getter"
+                | "setter"
+                | "modifiers"
+                | "type_constraints"
+                | "binding_pattern_kind"
+                | "backing_field" => {}
                 // `val ready = (x != null)`: a condition, and what it narrows.
                 _ if after_variable && written.is_none() && is_condition(child) => {
                     let narrowing = self.condition(child);

@@ -454,6 +454,9 @@ impl<'parse> Lowering<'parse> {
         if property.is_delegated() {
             modifiers.insert(Modifiers::DELEGATED);
         }
+        if property.backing_field().is_some() {
+            modifiers.insert(Modifiers::BACKING_FIELD);
+        }
         // An interface's property without a getter is abstract (an
         // interface's property can't be initialized).
         if container == Container::Interface && !property.has_getter() {

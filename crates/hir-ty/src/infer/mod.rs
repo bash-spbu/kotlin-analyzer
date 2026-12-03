@@ -425,6 +425,30 @@ pub fn declaration_type(db: &dyn SourceDatabase, file: SourceFile, item: ItemId)
     inferrer.declaration_type(range)
 }
 
+/// The type of the backing field a workspace property declares
+/// (`val items: List<String>` with `field = mutableListOf()`): the type the
+/// property has where it is private. `None` for a property without one; a
+/// field whose type depends on itself is an error.
+#[salsa::tracked(returns(clone), cycle_result = unknown_backing_field_type, lru = 1024)]
+pub fn backing_field_type(db: &dyn SourceDatabase, file: SourceFile, item: ItemId) -> Option<Ty> {
+    if file.language(db) != Language::Kotlin {
+        return None;
+    }
+    let range = hir_def::file_item_source_map(db, file).ranges(item).range;
+    let parse = base_db::parse(db, file);
+    let mut inferrer = declarations::Inferrer::new(db, file, &parse);
+    inferrer.backing_field_type(range)
+}
+
+fn unknown_backing_field_type(
+    _db: &dyn SourceDatabase,
+    _id: salsa::Id,
+    _file: SourceFile,
+    _item: ItemId,
+) -> Option<Ty> {
+    Some(Ty::Error)
+}
+
 fn unknown_declaration_type(
     _db: &dyn SourceDatabase,
     _id: salsa::Id,

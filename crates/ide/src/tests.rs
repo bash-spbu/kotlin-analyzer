@@ -5361,3 +5361,84 @@ fun total(prices: List<Int>, discount: Int): Int {
         12 discount"#]]
     .assert_eq(&values.join("\n"));
 }
+
+#[test]
+fn a_property_has_its_explicit_backing_fields_type_where_it_is_private() {
+    // `field = …` gives the property a more specific type inside its class
+    // (or, top-level, its file): `items` is a `MutableList` there and a
+    // `List` outside. Not where a getter decides what it returns — a
+    // written one, or an override of an open property — nor for a
+    // same-named property of another class or a top-level one read from
+    // another file.
+    check_diagnostics(
+        r#"
+//- /app/b/Top.kt
+package b
+val shared: List<Int>
+    field = newList()
+//- /app/b/Use.kt
+package b
+
+fun <T> newList(): MutableList<T> = TODO()
+
+open class Store {
+    val items: List<String>
+        field = newList()
+
+    val count: Number
+        field: Int = 0
+
+    val logged: List<String>
+        field = newList()
+        get() {
+            field.add("read")
+            return field
+        }
+
+    open val opened: List<String>
+        field = newList()
+
+    fun add(item: String) {
+        items.add(item)
+        logged.add(item)
+        opened.add(item)
+    }
+
+    fun counted(): Int = count
+
+    inner class Nested {
+        fun add(item: String) = items.add(item)
+    }
+}
+
+class Other {
+    val items: List<String> = TODO()
+    fun add(item: String) = items.add(item)
+}
+
+val top: List<Int>
+    field = newList()
+
+fun addTop() {
+    top.add(1)
+    shared.add(1)
+}
+
+fun outside(store: Store): Int {
+    store.items.add("x")
+    return store.count
+}
+"#,
+        crate::DiagnosticsConfig {
+            experimental: true,
+            ..crate::DiagnosticsConfig::default()
+        },
+        expect![[r#"
+            [unresolved-reference] 24: Unresolved reference `add`
+            [unresolved-reference] 25: Unresolved reference `add`
+            [unresolved-reference] 37: Unresolved reference `add`
+            [unresolved-reference] 45: Unresolved reference `add`
+            [unresolved-reference] 49: Unresolved reference `add`
+            [return-type-mismatch] 50: Return type mismatch: expected `Int`, actual `Number`"#]],
+    );
+}

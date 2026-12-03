@@ -1,9 +1,9 @@
 //! Expressions: what each evaluates to, and which declaration each name in
 //! it means.
 
-use hir_def::ItemLocation;
-use hir_def::item_tree::{ItemKind, Signature};
+use hir_def::item_tree::{ItemKind, Modifiers, Signature};
 use hir_def::resolver::Resolution;
+use hir_def::{ItemContainer, ItemLocation};
 use intern::{Name, Path};
 use syntax::ast::kotlin::TypeTest;
 use syntax::{SyntaxNode, TextRange, has_token, named_children};
@@ -379,6 +379,43 @@ impl Inferrer<'_> {
             })
     }
 
+    /// The type the property at `location` has here: its explicit backing
+    /// field's (`field = mutableListOf()`) where the property is private —
+    /// in its class's body, or for a top-level one in its file — when no
+    /// getter, written or overriding, can return something else; else its
+    /// own.
+    fn property_type_here(&self, location: ItemLocation) -> Ty {
+        let tree = hir_def::item_tree(self.db, location.container);
+        let item = tree.item(location.item);
+        let modifiers = item.modifiers;
+        let declares_field = modifiers.contains(Modifiers::BACKING_FIELD);
+        let getter_may_differ = modifiers.contains(Modifiers::GETTER)
+            || modifiers.contains(Modifiers::OPEN)
+            || modifiers.contains(Modifiers::ABSTRACT);
+        let ItemContainer::File(file) = location.container else {
+            return self.types.property_type(location);
+        };
+        if !declares_field || getter_may_differ || file != self.file {
+            return self.types.property_type(location);
+        }
+        let in_private_scope = match item.parent {
+            Some(class) => {
+                let class = ItemLocation {
+                    container: location.container,
+                    item: class,
+                };
+                self.receivers
+                    .iter()
+                    .any(|receiver| receiver.super_of == SuperOf::Class(class))
+            }
+            None => true,
+        };
+        let field = in_private_scope
+            .then(|| super::backing_field_type(self.db, file, location.item))
+            .flatten();
+        field.unwrap_or_else(|| self.types.property_type(location))
+    }
+
     /// The property `name` of a value of type `receiver` — a member, a
     /// Java getter, or an extension property — and its type there.
     pub(super) fn property_of(&mut self, receiver: &Ty, name: Name) -> Option<(ItemLocation, Ty)> {
@@ -388,8 +425,7 @@ impl Inferrer<'_> {
             .filter(|member| matches!(self.item_kind(member.location), ItemKind::Property { .. }))
             .map(|member| {
                 let ty = self
-                    .types
-                    .property_type(member.location)
+                    .property_type_here(member.location)
                     .substitute(&member.substitution);
                 (member.location, ty)
             })
@@ -484,7 +520,7 @@ impl Inferrer<'_> {
                 is_plain_property || item.kind == ItemKind::EnumEntry
             });
             if let Some(location) = found {
-                return Some((*location, self.types.property_type(*location)));
+                return Some((*location, self.property_type_here(*location)));
             }
         }
         None

@@ -25,6 +25,9 @@ ast_nodes! {
     FunctionValueParameters => "function_value_parameters",
     Parameter => "parameter",
     VariableDeclaration => "variable_declaration",
+    /// A property's explicit backing field: `field = mutableListOf()`,
+    /// `field: Int = 0` on the line after it.
+    BackingField => "backing_field",
     TypeParameters => "type_parameters",
     TypeParameter => "type_parameter",
     DelegationSpecifier => "delegation_specifier",
@@ -410,6 +413,25 @@ impl<'tree> PropertyDeclaration<'tree> {
     /// The declared variable; `None` for a destructuring declaration.
     pub fn variable(self) -> Option<VariableDeclaration<'tree>> {
         child(self.0)
+    }
+
+    /// Its explicit backing field (`field = …`), when it declares one.
+    pub fn backing_field(self) -> Option<BackingField<'tree>> {
+        child(self.0)
+    }
+}
+
+impl<'tree> BackingField<'tree> {
+    /// The field's type, when written (`field: Int = 0`).
+    pub fn type_node(self) -> Option<SyntaxNode<'tree>> {
+        named_children(self.0).find(|child| is_type(*child))
+    }
+
+    /// What initializes the field: the expression after `=`.
+    pub fn initializer(self) -> Option<SyntaxNode<'tree>> {
+        named_children(self.0)
+            .filter(|child| child.kind() != "modifiers" && !is_type(*child))
+            .last()
     }
 }
 

@@ -305,6 +305,10 @@ impl Modifiers {
     /// `@Data`, `@Getter`, `@Builder`, … on it or on its members: what's
     /// written isn't all it has. Not a modifier any language writes.
     pub const ADDED_MEMBERS: Modifiers = Modifiers(1 << 24);
+    /// A property declaring its backing field (`field = mutableListOf()`),
+    /// whose type, where the property is private, may be more than the
+    /// property's. Not a modifier Kotlin writes.
+    pub const BACKING_FIELD: Modifiers = Modifiers(1 << 25);
 
     const NAMES: [(Modifiers, &'static str); 20] = [
         (Modifiers::DATA, "data"),
