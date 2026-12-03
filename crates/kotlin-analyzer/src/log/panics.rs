@@ -25,7 +25,7 @@ pub(crate) enum Context {
     Loading {
         generation: u64,
     },
-    GradleExport,
+    ModelExport,
     JdkDownload,
 }
 
@@ -106,7 +106,7 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
         Some(Context::Loading { generation }) => event
             .text("while", "loading")
             .count("generation", generation),
-        Some(Context::GradleExport) => event.text("while", "gradle-export"),
+        Some(Context::ModelExport) => event.text("while", "model-export"),
         Some(Context::JdkDownload) => event.text("while", "jdk-download"),
         None => event,
     };

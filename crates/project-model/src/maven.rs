@@ -24,6 +24,15 @@ pub fn is_pom(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == POM_FILE)
 }
 
+/// Whether a change to `path` can change a Maven build's model: a POM,
+/// or a file of `.mvn` (how Maven runs the build).
+pub fn is_build_file(path: &Path) -> bool {
+    let in_maven_settings = path
+        .components()
+        .any(|component| component.as_os_str() == ".mvn");
+    is_pom(path) || in_maven_settings
+}
+
 /// Whether `directory` is the root of a Maven build: a `pom.xml`, and no
 /// Gradle build there (one may keep a POM to publish).
 pub fn is_build(directory: &Path) -> bool {
@@ -35,16 +44,253 @@ pub fn module_directories(root: &Path) -> Vec<PathBuf> {
     reactor(root).into_iter().map(|pom| pom.directory).collect()
 }
 
-/// The model of the Maven build at `root`.
+/// The model of the Maven build at `root` its POMs give: libraries
+/// unknown.
 pub(crate) fn read(root: &Path) -> ProjectModel {
+    let root = lexically_normal(root);
+    model_of(root.clone(), resolved_modules(&root))
+}
+
+/// The model of the Maven build at `root` with the libraries Maven
+/// resolved for it (`resolution`): what the export writes.
+pub fn exported(root: &Path, resolution: &Resolution) -> ProjectModel {
+    let root = lexically_normal(root);
+    let mut modules = resolved_modules(&root);
+    let reactor: Vec<(Option<String>, String)> = modules
+        .iter()
+        .map(|module| (module.group.clone(), module.artifact.clone()))
+        .collect();
+    for module in &mut modules {
+        let Some(tree) = resolution.tree_of(module.group.as_deref(), &module.artifact) else {
+            continue;
+        };
+        let mut found = Found::default();
+        found.walk(tree, &reactor, &resolution.repository);
+        module.dependencies.extend(found.dependencies);
+        module.libraries = Libraries::Resolved {
+            found: found.libraries,
+            missing: found.missing,
+        };
+    }
+    let mut model = model_of(root, modules);
+    model.origin = ModelOrigin::Exported;
+    model
+}
+
+/// The files a Maven build's model is read from: the POMs of its modules
+/// and of their parents found on disk, and the build's `.mvn` settings.
+pub fn build_files(root: &Path) -> Vec<PathBuf> {
     let root = lexically_normal(root);
     let reactor = reactor(&root);
     let parents = Parents::of(&reactor);
-    let modules: Vec<ResolvedModule> = reactor
+    let settings = MAVEN_SETTINGS
+        .iter()
+        .map(|relative| root.join(".mvn").join(relative))
+        .filter(|file| file.is_file());
+    let mut files: Vec<PathBuf> = parents.by_file.into_keys().chain(settings).collect();
+    files.sort();
+    files
+}
+
+/// The files under a build's `.mvn` that change how Maven runs it.
+const MAVEN_SETTINGS: &[&str] = &[
+    "maven.config",
+    "jvm.config",
+    "extensions.xml",
+    "wrapper/maven-wrapper.properties",
+];
+
+/// The build at `root`'s Maven (its wrapper, else `mvn`), run in `root`
+/// on the JDK `java` finds.
+pub fn command(root: &Path, java: &crate::jdk::JavaEnvironment) -> std::process::Command {
+    let mut command = launcher(root).command();
+    let runtime = java.runtime();
+    if let Some(java_home) = runtime
+        .as_ref()
+        .and_then(|runtime| runtime.java_home_to_set())
+    {
+        command.env("JAVA_HOME", java_home);
+    }
+    command.current_dir(root);
+    command
+}
+
+/// What starts the build at `root`'s Maven: its wrapper, else `mvn`.
+pub fn launcher(root: &Path) -> crate::launcher::Launcher {
+    crate::launcher::Launcher::of(root, crate::launcher::BuildTool::Maven)
+}
+
+/// The dependency plugin the export runs, by version: a build's own may be
+/// older (3.9.0 writes each module's JSON tree over the last one's).
+const DEPENDENCY_PLUGIN: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.11.0";
+/// The help plugin the export runs, by version.
+const HELP_PLUGIN: &str = "org.apache.maven.plugins:maven-help-plugin:3.5.1";
+
+/// The arguments that export a build's dependencies: each module's tree
+/// appended to `trees` as JSON, the local repository written to
+/// `repository`, then every module's libraries downloaded (no module
+/// built); every module tried even when one fails. The download comes last:
+/// it also resolves the build's plugins, and a goal that fails skips the
+/// module's goals after it. The plugins are named by version, so the
+/// build's own plugin management doesn't pick them.
+pub fn export_arguments(trees: &Path, repository: &Path) -> Vec<std::ffi::OsString> {
+    let goals = [
+        format!("{DEPENDENCY_PLUGIN}:tree"),
+        format!("{HELP_PLUGIN}:evaluate"),
+        format!("{DEPENDENCY_PLUGIN}:go-offline"),
+    ];
+    let options = [
+        "-DoutputType=json",
+        "-DappendOutput=true",
+        "-Dexpression=settings.localRepository",
+    ];
+    let mut arguments: Vec<std::ffi::OsString> = ["--batch-mode", "--quiet", "--fail-never"]
+        .iter()
+        .map(std::ffi::OsString::from)
+        .chain(goals.iter().map(std::ffi::OsString::from))
+        .chain(options.iter().map(std::ffi::OsString::from))
+        .collect();
+    let mut output_file = std::ffi::OsString::from("-DoutputFile=");
+    output_file.push(trees);
+    let mut output = std::ffi::OsString::from("-Doutput=");
+    output.push(repository);
+    arguments.push(output_file);
+    arguments.push(output);
+    arguments
+}
+
+/// The modules of the build at `root`, with what their parents give them.
+fn resolved_modules(root: &Path) -> Vec<ResolvedModule> {
+    let reactor = reactor(root);
+    let parents = Parents::of(&reactor);
+    reactor
         .iter()
         .map(|pom| ResolvedModule::of(&parents.chain_of(pom)))
-        .collect();
-    model_of(root, modules)
+        .collect()
+}
+
+/// What Maven resolved for a build's modules: each one's dependency tree
+/// and the local repository the files are in.
+pub struct Resolution {
+    trees: Vec<TreeNode>,
+    repository: PathBuf,
+}
+
+impl Resolution {
+    /// `trees`: the JSON trees `dependency:tree` appended one after
+    /// another (as many as are whole); `repository`: the local one.
+    pub fn parse(trees: &str, repository: PathBuf) -> Resolution {
+        let trees = serde_json::Deserializer::from_str(trees)
+            .into_iter::<TreeNode>()
+            .map_while(Result::ok)
+            .collect();
+        Resolution { trees, repository }
+    }
+
+    fn tree_of(&self, group: Option<&str>, artifact: &str) -> Option<&TreeNode> {
+        self.trees
+            .iter()
+            .find(|tree| Some(tree.group_id.as_str()) == group && tree.artifact_id == artifact)
+    }
+}
+
+/// An artifact of `dependency:tree`'s JSON, and those it brings.
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct TreeNode {
+    group_id: String,
+    artifact_id: String,
+    version: String,
+    #[serde(rename = "type", default)]
+    packaging: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    classifier: String,
+    #[serde(default)]
+    children: Vec<TreeNode>,
+}
+
+impl TreeNode {
+    fn is_module(&self, (group, artifact): &(Option<String>, String)) -> bool {
+        group.as_deref() == Some(self.group_id.as_str()) && *artifact == self.artifact_id
+    }
+
+    /// The library it is in `repository`; `None` for an artifact without
+    /// a jar (a `pom`, a `war`).
+    fn library(&self, repository: &Path) -> Option<crate::Library> {
+        let has_jar = matches!(
+            self.packaging.as_str(),
+            "" | "jar" | "test-jar" | "bundle" | "maven-plugin" | "ejb"
+        );
+        if !has_jar {
+            return None;
+        }
+        let directory = self
+            .group_id
+            .split('.')
+            .fold(repository.to_path_buf(), |path, segment| path.join(segment))
+            .join(&self.artifact_id)
+            .join(&self.version);
+        let file = |classifier: &str| {
+            let suffix = if classifier.is_empty() {
+                String::new()
+            } else {
+                format!("-{classifier}")
+            };
+            directory.join(format!("{}-{}{suffix}.jar", self.artifact_id, self.version))
+        };
+        // Only the main artifact's sources: a classified one (`tests`,
+        // `jdk8`) has none of its own name.
+        let is_main_artifact = self.classifier.is_empty();
+        let sources_jar =
+            Some(file("sources")).filter(|sources| is_main_artifact && sources.is_file());
+        Some(crate::Library {
+            coordinates: Some(format!(
+                "{}:{}:{}",
+                self.group_id, self.artifact_id, self.version
+            )),
+            jar: file(&self.classifier),
+            sources_jar,
+        })
+    }
+}
+
+/// What a module's dependency tree holds: the modules of the build it
+/// depends on and its libraries, each with the code whose classpath it is
+/// on.
+#[derive(Default)]
+struct Found {
+    dependencies: Vec<Dependency>,
+    libraries: Vec<(Code, crate::Library)>,
+    /// The code whose classpath each library whose jar isn't in the
+    /// repository is on.
+    missing: Vec<Code>,
+}
+
+impl Found {
+    /// Everything below `node`.
+    fn walk(&mut self, node: &TreeNode, reactor: &[(Option<String>, String)], repository: &Path) {
+        for child in &node.children {
+            let seen_by = Code::of_scope(Some(child.scope.as_str()));
+            let module_of_the_build = reactor.iter().any(|module| child.is_module(module));
+            if module_of_the_build {
+                self.dependencies.push(Dependency {
+                    group: child.group_id.clone(),
+                    artifact: child.artifact_id.clone(),
+                    seen_by,
+                    brings: Code::of_artifact(&child.packaging, &child.classifier),
+                });
+            } else if let Some(library) = child.library(repository) {
+                if library.jar.is_file() {
+                    self.libraries.push((seen_by, library));
+                } else {
+                    self.missing.push(seen_by);
+                }
+            }
+            self.walk(child, reactor, repository);
+        }
+    }
 }
 
 /// A POM, as far as the model goes; nothing inherited yet.
@@ -104,6 +350,28 @@ impl Code {
             Code::Main => "main",
             Code::Test => "test",
         }
+    }
+
+    /// Whether its classpath holds what `seen_by`'s does: test's holds
+    /// main's.
+    fn sees(self, seen_by: Code) -> bool {
+        seen_by == Code::Main || self == Code::Test
+    }
+
+    /// The code whose classpath a dependency of scope `scope` is on: test
+    /// and runtime ones only tests'.
+    fn of_scope(scope: Option<&str>) -> Code {
+        match scope {
+            Some("test" | "runtime") => Code::Test,
+            _ => Code::Main,
+        }
+    }
+
+    /// The code of a module an artifact of it brings: a test jar its
+    /// tests.
+    fn of_artifact(packaging: &str, classifier: &str) -> Code {
+        let is_test_jar = packaging == "test-jar" || classifier == "tests";
+        if is_test_jar { Code::Test } else { Code::Main }
     }
 }
 
@@ -193,18 +461,13 @@ impl Pom {
 impl Dependency {
     fn of(dependency: roxmltree::Node) -> Option<Dependency> {
         let scope = text_of(dependency, "scope");
-        let seen_by = match scope.as_deref() {
-            Some("test" | "runtime") => Code::Test,
-            _ => Code::Main,
-        };
-        let is_test_jar = text_of(dependency, "type").as_deref() == Some("test-jar")
-            || text_of(dependency, "classifier").as_deref() == Some("tests");
-        let brings = if is_test_jar { Code::Test } else { Code::Main };
+        let packaging = text_of(dependency, "type").unwrap_or_default();
+        let classifier = text_of(dependency, "classifier").unwrap_or_default();
         Some(Dependency {
             group: text_of(dependency, "groupId")?,
             artifact: text_of(dependency, "artifactId")?,
-            seen_by,
-            brings,
+            seen_by: Code::of_scope(scope.as_deref()),
+            brings: Code::of_artifact(&packaging, &classifier),
         })
     }
 }
@@ -367,6 +630,49 @@ struct ResolvedModule {
     main: Vec<PathBuf>,
     test: Vec<PathBuf>,
     dependencies: Vec<Dependency>,
+    libraries: Libraries,
+}
+
+/// What Maven said of a module's libraries.
+enum Libraries {
+    /// Nothing: Maven wasn't run, or wrote no tree for the module.
+    Unknown,
+    Resolved {
+        /// Each with the code whose classpath it is on.
+        found: Vec<(Code, crate::Library)>,
+        /// The code whose classpath each library whose jar isn't there is
+        /// on.
+        missing: Vec<Code>,
+    },
+}
+
+impl Libraries {
+    /// The libraries on `code`'s classpath: main's are on test's too.
+    fn of(&self, code: Code) -> Vec<crate::Library> {
+        let Libraries::Resolved { found, .. } = self else {
+            return Vec::new();
+        };
+        found
+            .iter()
+            .filter(|(seen_by, _)| code.sees(*seen_by))
+            .map(|(_, library)| library.clone())
+            .collect()
+    }
+
+    /// Whether `code`'s classpath is whole: known, none of its jars
+    /// missing.
+    fn classpath_of(&self, code: Code) -> Classpath {
+        let Libraries::Resolved { missing, .. } = self else {
+            // Names from unknown libraries can't be judged.
+            return Classpath::Partial;
+        };
+        let lacks_one = missing.iter().any(|seen_by| code.sees(*seen_by));
+        if lacks_one {
+            Classpath::Partial
+        } else {
+            Classpath::Complete
+        }
+    }
 }
 
 impl ResolvedModule {
@@ -422,6 +728,7 @@ impl ResolvedModule {
             main,
             test,
             dependencies,
+            libraries: Libraries::Unknown,
         }
     }
 }
@@ -515,9 +822,8 @@ fn model_of(root: PathBuf, modules: Vec<ResolvedModule>) -> ProjectModel {
                 platform: Platform::Jvm,
                 directories: directories.to_vec(),
                 dependencies: Vec::new(),
-                libraries: Vec::new(),
-                // Libraries are unknown: names from them can't be judged.
-                classpath: Classpath::Partial,
+                libraries: module.libraries.of(code),
+                classpath: module.libraries.classpath_of(code),
                 compiler: CompilerOptions::default(),
             });
             Some(id)
@@ -935,6 +1241,56 @@ mod tests {
             .unwrap();
         let app_main = model.source_set(app.source_sets[0]);
         assert_eq!(app_main.directories, [root.join("app/src/main/kotlin")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pom_and_mavens_own_settings_are_build_files_but_sources_arent() {
+        for build_file in [
+            "pom.xml",
+            "api/pom.xml",
+            ".mvn/maven.config",
+            ".mvn/wrapper/maven-wrapper.properties",
+        ] {
+            assert!(is_build_file(Path::new(build_file)), "{build_file}");
+        }
+        for other in ["api/src/main/kotlin/Pom.kt", "api/pom.xml.orig", "mvnw"] {
+            assert!(!is_build_file(Path::new(other)), "{other}");
+        }
+        assert!(!is_pom(Path::new(".mvn/maven.config")));
+    }
+
+    #[test]
+    fn an_exported_model_has_the_libraries_mavens_tree_gives_and_the_modules_it_names() {
+        let root = shop("maven-shop-exported");
+        let repository = root.join("repository");
+        let stdlib =
+            repository.join("org/jetbrains/kotlin/kotlin-stdlib/2.2.20/kotlin-stdlib-2.2.20.jar");
+        write(&stdlib, "");
+        // cli's tree names core's main code (its POM only core's tests);
+        // api has no tree.
+        let trees = r#"{"groupId":"org.example.shop","artifactId":"cli","version":"1","type":"jar","children":[
+            {"groupId":"org.example.shop","artifactId":"core","version":"1","type":"jar","scope":"compile","children":[
+              {"groupId":"org.jetbrains.kotlin","artifactId":"kotlin-stdlib","version":"2.2.20","type":"jar","scope":"compile"}]}]}"#;
+        let model = exported(&root, &Resolution::parse(trees, repository));
+        assert_eq!(model.origin, ModelOrigin::Exported);
+        let set = |file: &str| model.source_set_of(&root.join(file)).unwrap();
+        let cli_main = model.source_set(set("tools/cli/source/Cli.kt"));
+        let jars: Vec<&Path> = cli_main
+            .libraries
+            .iter()
+            .map(|library| library.jar.as_path())
+            .collect();
+        assert_eq!(jars, [stdlib.as_path()]);
+        assert_eq!(cli_main.classpath, Classpath::Complete);
+        assert!(
+            model
+                .visible_source_sets(cli_main.id)
+                .contains(&set("core/src/main/java/C.java"))
+        );
+        let api_main = model.source_set(set("api/src/main/kotlin/A.kt"));
+        assert_eq!(api_main.classpath, Classpath::Partial, "no tree: unknown");
+        assert_eq!(read(&root).origin, ModelOrigin::MavenPoms);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -335,6 +335,11 @@
           "default": true,
           "markdownDescription": "Export the Gradle build's model (modules, source sets, libraries, JDK) in the background on opening the workspace."
         },
+        "kotlin-analyzer.mavenExport": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Export the Maven build's libraries (`mvn dependency:go-offline dependency:tree`) in the background on opening the workspace; without it, modules and source directories still come from the POMs."
+        },
         "kotlin-analyzer.projectJson": {
           "type": ["string", "null"],
           "default": null,

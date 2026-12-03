@@ -1,13 +1,11 @@
-//! The Gradle model, exported by the server itself: when the workspace is
-//! a Gradle build and no `project.json` is given, the bundled init script
-//! runs in the background and writes the model to the cache — nothing is
-//! written to the project. The export is redone when the build files
-//! changed since it was made: one added, removed or written differently.
+//! Gradle's part of the export (`docs/spec/project-model.md`): the bundled
+//! init script, run by the build's wrapper or `gradle`, writes the model.
 
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use super::library_sources::cache_directory;
+use super::model_export::{
+    BuildFingerprint, ExportFailure, ExportFailureKind, last_lines, stamp_for,
+};
 
 /// The init script (`editors/gradle/kotlin-analyzer.init.gradle`).
 const INIT_SCRIPT: &str = include_str!("../../../../editors/gradle/kotlin-analyzer.init.gradle");
@@ -24,22 +22,6 @@ const BUILD_FILE_NAMES: &[&str] = &[
 /// they apply and precompiled script plugins (`*.gradle(.kts)`), version
 /// catalogs.
 const BUILD_FILE_SUFFIXES: &[&str] = &[".gradle", ".gradle.kts", ".versions.toml"];
-
-/// Where the model of the build at `root` is cached.
-pub(super) fn cached_model(root: &Path) -> Option<PathBuf> {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    root.hash(&mut hasher);
-    let name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("workspace");
-    Some(
-        cache_directory()?
-            .join("projects")
-            .join(format!("{name}-{:016x}", hasher.finish()))
-            .join("project.json"),
-    )
-}
 
 /// Whether a change to `path` can change the model: a build file, or any
 /// file of `buildSrc` (the build's own plugins).
@@ -68,164 +50,27 @@ pub(super) fn build_file_globs() -> impl Iterator<Item = String> {
         .chain(std::iter::once("**/buildSrc/**".to_owned()))
 }
 
-/// What the exports of several builds did, as one word: the worst of
-/// them.
-pub(super) fn outcome_of(exports: &[Export]) -> &'static str {
-    let failed = exports
-        .iter()
-        .any(|export| matches!(export, Export::Failed(_)));
-    let exported = exports
-        .iter()
-        .any(|export| matches!(export, Export::Exported));
-    if failed {
-        "failed"
-    } else if exported {
-        "exported"
-    } else {
-        "up to date"
-    }
-}
-
-/// What a background export did.
-pub(super) enum Export {
-    /// The cached model was exported after the build files' last change.
-    UpToDate,
-    Exported,
-    Failed(ExportFailure),
-}
-
-impl Export {
-    /// What it did, as the status bar and the log say it.
-    pub(super) fn outcome(&self) -> &'static str {
-        match self {
-            Export::UpToDate => "up to date",
-            Export::Exported => "exported",
-            Export::Failed(_) => "failed",
-        }
-    }
-}
-
-/// Why an export failed: for the log, its kind (and Gradle's exit code);
-/// for the user, what Gradle said.
-#[derive(Debug)]
-pub(super) struct ExportFailure {
-    pub(super) kind: ExportFailureKind,
-    pub(super) exit_code: Option<i32>,
-    /// Shown to the user, never logged: it may name their paths and code.
-    pub(super) detail: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ExportFailureKind {
-    /// The cache directory couldn't be written.
-    Cache,
-    /// Neither the wrapper nor `gradle` could be started.
-    CannotRun,
-    /// Gradle ran and failed.
-    BuildFailed,
-    /// Gradle succeeded without writing the model.
-    NoModel,
-    /// The export panicked (the log has where).
-    Panicked,
-}
-
-impl ExportFailureKind {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            ExportFailureKind::Cache => "cache-unwritable",
-            ExportFailureKind::CannotRun => "cannot-run-gradle",
-            ExportFailureKind::BuildFailed => "build-failed",
-            ExportFailureKind::NoModel => "no-model-written",
-            ExportFailureKind::Panicked => "panicked",
-        }
-    }
-}
-
-impl ExportFailure {
-    pub(super) fn panicked() -> ExportFailure {
-        ExportFailure {
-            kind: ExportFailureKind::Panicked,
-            exit_code: None,
-            detail: "kotlin-analyzer failed while exporting; its log says where".to_owned(),
-        }
-    }
-}
-
-/// Exports the model of the build at `root` to `output` unless the cached
-/// one is current: exported, by this init script, from build files with
-/// the paths and contents they have now (recorded next to the model).
-/// Contents, not modification times: a module removed or a file copied
-/// with its old time changes the model, a `git checkout` there and back
-/// doesn't.
-pub(super) fn export_if_stale(root: &Path, output: &Path) -> Export {
-    let fingerprint = BuildFingerprint::of(root);
-    if !is_stale(output, fingerprint) {
-        return Export::UpToDate;
-    }
-    match export(root, output) {
-        Ok(()) => {
-            // Without the stamp the next check exports again: harmless.
-            let _ = std::fs::write(stamp_path(output), stamp(fingerprint));
-            Export::Exported
-        }
-        Err(error) => Export::Failed(error),
-    }
+/// What the Gradle model of the build at `root` would be exported for:
+/// this init script and the build files.
+pub(super) fn stamp(root: &Path) -> String {
+    stamp_for(INIT_SCRIPT, fingerprint(root))
 }
 
 /// The build files of a build — its own and its included builds', not
-/// another build's below it — by path and content, as one number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BuildFingerprint(u64);
-
-impl BuildFingerprint {
-    fn of(root: &Path) -> BuildFingerprint {
-        let included = project_model::gradle::included_builds(root)
-            .into_iter()
-            .map(|build| build.directory);
-        let mut files: Vec<PathBuf> = std::iter::once(root.to_path_buf())
-            .chain(included)
-            .flat_map(|build| project_model::gradle::own_entries(&build))
-            .filter(|entry| entry.file_type().is_file() && is_build_file(entry.path()))
-            .map(walkdir::DirEntry::into_path)
-            .collect();
-        files.sort();
-        files.dedup();
-        let mut hasher = rustc_hash::FxHasher::default();
-        for file in &files {
-            file.hash(&mut hasher);
-            // An unreadable file counts as one without content.
-            std::fs::read(file).unwrap_or_default().hash(&mut hasher);
-        }
-        BuildFingerprint(hasher.finish())
-    }
-}
-
-/// Whether the model at `model` is missing, or was exported from other
-/// build files than those `fingerprint` stands for, or by another init
-/// script (one that exports less: compiler options came later).
-fn is_stale(model: &Path, fingerprint: BuildFingerprint) -> bool {
-    if !model.is_file() {
-        return true;
-    }
-    let recorded = std::fs::read_to_string(stamp_path(model)).ok();
-    recorded.as_deref() != Some(stamp(fingerprint).as_str())
-}
-
-fn stamp_path(model: &Path) -> PathBuf {
-    model.with_extension("stamp")
-}
-
-/// What a model was exported for, as text: this init script, and the
-/// build files.
-fn stamp(fingerprint: BuildFingerprint) -> String {
-    stamp_for(INIT_SCRIPT, fingerprint)
-}
-
-fn stamp_for(script: &str, fingerprint: BuildFingerprint) -> String {
-    let mut hasher = rustc_hash::FxHasher::default();
-    script.hash(&mut hasher);
-    let script_hash = hasher.finish();
-    format!("script {script_hash:016x} build {:016x}", fingerprint.0)
+/// another build's below it — by path and content.
+fn fingerprint(root: &Path) -> BuildFingerprint {
+    let included = project_model::gradle::included_builds(root)
+        .into_iter()
+        .map(|build| build.directory);
+    let mut files: Vec<PathBuf> = std::iter::once(root.to_path_buf())
+        .chain(included)
+        .flat_map(|build| project_model::gradle::own_entries(&build))
+        .filter(|entry| entry.file_type().is_file() && is_build_file(entry.path()))
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    files.sort();
+    files.dedup();
+    BuildFingerprint::of_files(&files)
 }
 
 /// The export's tasks read projects while they run, which the
@@ -240,7 +85,7 @@ const EXPORT_ARGUMENTS: &[&str] = &[
 
 /// Runs the export (the build's wrapper, else `gradle` on the PATH) and
 /// writes the model to `output`.
-fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
+pub(super) fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
     let failure = |kind, exit_code, detail: String| ExportFailure {
         kind,
         exit_code,
@@ -258,7 +103,7 @@ fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
     std::fs::create_dir_all(directory).map_err(cache_failure)?;
     let script = directory.join("kotlin-analyzer.init.gradle");
     std::fs::write(&script, INIT_SCRIPT).map_err(cache_failure)?;
-    let program = project_model::gradle::Launcher::of(root).program();
+    let program = project_model::gradle::launcher(root).program();
     let mut command =
         project_model::gradle::command(root, &project_model::jdk::JavaEnvironment::current());
     let result = command
@@ -278,9 +123,7 @@ fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
     if result.status.success() && output.is_file() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    let last_lines: Vec<&str> = stderr.lines().rev().take(12).collect();
-    let detail = last_lines.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let detail = last_lines(&result.stderr);
     let kind = if result.status.success() {
         ExportFailureKind::NoModel
     } else {
@@ -292,6 +135,7 @@ fn export(root: &Path, output: &Path) -> Result<(), ExportFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::model_export::{is_stale, stamp_path};
 
     /// A scratch build: `files` written under a fresh directory.
     fn build_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -311,11 +155,11 @@ mod tests {
     /// Records `model` as exported for the build at `root` as it is now.
     fn mark_exported(root: &Path, model: &Path) {
         std::fs::write(model, "{}").unwrap();
-        std::fs::write(stamp_path(model), stamp(BuildFingerprint::of(root))).unwrap();
+        std::fs::write(stamp_path(model), stamp(root)).unwrap();
     }
 
     fn is_stale_for(root: &Path, model: &Path) -> bool {
-        is_stale(model, BuildFingerprint::of(root))
+        is_stale(model, &stamp(root))
     }
 
     #[test]
@@ -347,7 +191,7 @@ mod tests {
         mark_exported(&root, &model);
 
         // Exported by another init script: stale, whatever the build files.
-        let older_script = stamp_for("// an older init script", BuildFingerprint::of(&root));
+        let older_script = stamp_for("// an older init script", fingerprint(&root));
         std::fs::write(stamp_path(&model), older_script).unwrap();
         assert!(is_stale_for(&root, &model), "another init script");
         assert!(!project_model::gradle::is_build(&root.join("cache")));

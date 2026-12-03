@@ -183,6 +183,7 @@ In `tasks.json`:
 | `kotlin-analyzer.codeLens.hierarchy` | *↑ Base.name* over overrides, *↓ N implementations* over what can be implemented |
 | `kotlin-analyzer.codeLens.tests` | *▶ Run test* above tests and test classes |
 | `kotlin-analyzer.gradleExport` | export the Gradle model on start |
+| `kotlin-analyzer.mavenExport` | export the Maven build's libraries on start |
 | `kotlin-analyzer.projectJson` | a model exported beforehand |
 | `kotlin-analyzer.trace.server` | log LSP traffic to the output |
 

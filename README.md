@@ -20,7 +20,7 @@ listed under [Tested on](#tested-on).
 - **Low latency:** hover and go-to-definition usually answer in a fraction
   of a millisecond, and diagnostics come back a few milliseconds after an edit
   (see [Benchmarks](#benchmarks)).
-- **Low resource use, even on large projects:** no JVM of its own (Gradle runs once, to
+- **Low resource use, even on large projects:** no JVM of its own (Gradle or Maven runs once, to
   export the build's model) and no background compiler. ktor's 2,300 files load in about 2.5 seconds and stay at about
   200 MB.
 - **Made to be customised by AI agents.** No language server can cover every
@@ -69,7 +69,7 @@ Features:
 | Source | open, Apache-2.0 | partly closed source, Apache-2.0 | open, MIT |
 | Kotlin Multiplatform | yes (`expect`/`actual`, per source set) | planned | no |
 | Android | yes (variants, SDK, `R`) | experimental | no |
-| Build systems | Gradle; Maven modules from the POMs (no libraries yet); others by directory layout | Gradle, Maven | Gradle, Maven |
+| Build systems | Gradle; Maven (modules from the POMs, libraries from `mvn`); others by directory layout | Gradle, Maven | Gradle, Maven |
 | Editors with its own extension | VS Code, Neovim, Helix, Zed, Claude Code | VS Code; scripts for others | VS Code |
 | Diagnostics | only what it is sure of: imports, calls, nullability, `when`, packages | the full compiler's, with IntelliJ's quick fixes | the compiler's |
 | Refactorings | rename, formatting (ktrs or ktfmt) | rename, formatting, organize imports | rename |
@@ -105,8 +105,11 @@ These may need work; your agent can usually add it (see above):
 - **Old toolchains:** JDK 8–17, Kotlin 1.x and the K1 compiler, Gradle 7
   and older.
 - **Maven:** modules, source directories and module dependencies are read
-  from the POMs (Maven isn't run), but libraries aren't, so names from them
-  stay unknown and the checks that need them are silent.
+  from the POMs; libraries come from Maven itself, run once in the
+  background (`mvn dependency:go-offline dependency:tree`, the build's
+  `mvnw` when it has one). Tried on four open-source builds, not yet on
+  everyday work. A module whose libraries Maven couldn't resolve gets a
+  partial classpath, and the checks that need the missing ones stay silent.
 - **Other builds:** Bazel, Amper and plain `kotlinc`, which get only
   the module layout guessed from the directories. Groovy-DSL Gradle builds,
   `buildSrc` and composite builds are exported but have not been exercised.

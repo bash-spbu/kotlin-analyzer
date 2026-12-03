@@ -18,6 +18,8 @@ mod hierarchy;
 mod invalidate;
 mod jdk_download;
 pub(crate) mod library_sources;
+mod maven_export;
+mod model_export;
 mod progress;
 mod pull_diagnostics;
 mod semantic_tokens;
@@ -121,12 +123,7 @@ pub(crate) fn run_on_with_java(
     let formatting = settings::formatting_config(params.initialization_options.as_ref());
     let code_lens_config = settings::code_lens_config(params.initialization_options.as_ref());
     let agent_sockets = settings::agent_socket_directory(params.initialization_options.as_ref());
-    let gradle_export = params
-        .initialization_options
-        .as_ref()
-        .and_then(|options| options.get("gradleExport"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
+    let exports = settings::exports(params.initialization_options.as_ref());
     let offer_jdk_download = params
         .initialization_options
         .as_ref()
@@ -135,13 +132,7 @@ pub(crate) fn run_on_with_java(
         .unwrap_or(true);
     let log_level = settings::log_level(params.initialization_options.as_ref());
     crate::log::start_session(&root, log_level);
-    log_session_start(
-        &params,
-        &root,
-        &diagnostics_config,
-        &formatting,
-        gradle_export,
-    );
+    log_session_start(&params, &root, &diagnostics_config, &formatting, exports);
     let encoding = position_encoding(&params.capabilities);
     let result = InitializeResult {
         capabilities: lsp_types::ServerCapabilities {
@@ -197,7 +188,7 @@ pub(crate) fn run_on_with_java(
     if let Some(directory) = agent_sockets {
         state.agent_sockets = agent::listen(&directory, &state.folders, &state.task_sender);
     }
-    state.gradle_export = gradle_export;
+    state.exports = exports;
     state.jdk_missing = java.runtime().is_none();
     state.java = java;
     state.start_loading();
@@ -228,7 +219,7 @@ fn log_session_start(
     root: &std::path::Path,
     diagnostics: &ide::DiagnosticsConfig,
     formatting: &formatting::FormattingConfig,
-    gradle_export: bool,
+    exports: workspace_builds::Exports,
 ) {
     let client = params.client_info.as_ref();
     let disabled: Vec<&'static str> = diagnostics
@@ -255,7 +246,8 @@ fn log_session_start(
             ),
         )
         .hash("workspace", Hashed::of(&root.to_string_lossy()))
-        .flag("gradle-export", gradle_export)
+        .flag("gradle-export", exports.gradle)
+        .flag("maven-export", exports.maven)
         .flag("experimental-checks", diagnostics.experimental)
         .texts("disabled-checks", disabled)
         .text("formatter", formatting.formatter_name())
@@ -460,6 +452,36 @@ fn workspace_root(params: &InitializeParams) -> PathBuf {
 /// What the export's progress says while it runs the build at `root`:
 /// `gradle kotlinAnalyzerModel`, with the build's name when there are
 /// several.
+/// What a file changed on disk does to the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModelChange {
+    /// The workspace is read again at once: the model file, or a POM
+    /// (the modules and directories it gives).
+    reload: bool,
+    /// The build is exported again: a build file.
+    export: bool,
+}
+
+impl ModelChange {
+    fn of(path: &std::path::Path, is_model_file: bool) -> ModelChange {
+        if is_model_file {
+            return ModelChange {
+                reload: true,
+                export: false,
+            };
+        }
+        let maven_build_file = project_model::maven::is_build_file(path);
+        ModelChange {
+            reload: maven_build_file && project_model::maven::is_pom(path),
+            export: maven_build_file || gradle_export::is_build_file(path),
+        }
+    }
+
+    fn touches_the_model(self) -> bool {
+        self.reload || self.export
+    }
+}
+
 fn export_message(root: &std::path::Path, index: usize, count: usize) -> String {
     if count == 1 {
         return "gradle kotlinAnalyzerModel".to_owned();
@@ -481,7 +503,7 @@ enum Task {
     },
     /// The background Gradle exports (one per build) finished, after `took`.
     ModelExported {
-        exports: Vec<gradle_export::Export>,
+        exports: Vec<model_export::Export>,
         took: Duration,
     },
     /// A request on the background pool is done (answered, cancelled or
@@ -609,7 +631,7 @@ struct GlobalState {
     /// Agents' queries that came before the workspace loaded.
     pending_agent_requests: Vec<(crate::agent::protocol::AgentRequest, agent::Replier)>,
     /// Whether the server may run Gradle to export the model.
-    gradle_export: bool,
+    exports: workspace_builds::Exports,
     exporting: bool,
     /// The latest load started: only its result is applied.
     load_generation: u64,
@@ -698,7 +720,7 @@ impl GlobalState {
             library_documents: library_sources::LibraryDocuments::Files,
             agent_sockets: Vec::new(),
             pending_agent_requests: Vec::new(),
-            gradle_export: true,
+            exports: workspace_builds::Exports::default(),
             exporting: false,
             load_generation: 0,
             diagnostics_generations: FxHashMap::default(),
@@ -887,14 +909,16 @@ impl GlobalState {
         workspace_builds::ModelFiles {
             root: self.root.clone(),
             project_json: self.project_json.clone(),
+            exports: self.exports,
         }
     }
 
-    /// Exports the Gradle model in the background when it would come from
-    /// the cache and isn't current there (the build files are walked off
-    /// the main thread); an export that changed it reloads.
+    /// Exports the builds' models in the background when they would come
+    /// from the cache and aren't current there (the build files are walked
+    /// off the main thread); an export that changed one reloads.
     fn start_export(&mut self) {
-        if !self.gradle_export || self.exporting {
+        let any_export = self.exports.gradle || self.exports.maven;
+        if !any_export || self.exporting {
             return;
         }
         self.exporting = true;
@@ -905,33 +929,37 @@ impl GlobalState {
             .name("kotlin-analyzer-gradle".to_owned())
             .spawn(move || {
                 let started = Instant::now();
-                // Each Gradle build the folders hold whose model isn't given.
+                // Each build the folders hold whose model isn't given.
                 let builds = model_files.builds_to_export(&client_folders);
-                Event::info("gradle-export-started")
+                Event::info("model-export-started")
                     .count("builds", builds.len())
                     .emit();
                 let progress = progress::Progress::deferred(
                     sender.clone(),
                     EXPORT_TOKEN.to_owned(),
-                    "Exporting the Gradle model",
+                    "Exporting the build model",
                     Duration::ZERO,
                 );
-                let exports: Vec<gradle_export::Export> = builds
+                let exports: Vec<model_export::Export> = builds
                     .iter()
                     .enumerate()
-                    .map(|(index, (root, cached))| {
-                        progress.report(export_message(root, index, builds.len()), None);
-                        crate::log::within(Context::GradleExport, || {
+                    .map(|(index, build)| {
+                        progress.report(export_message(&build.root, index, builds.len()), None);
+                        crate::log::within(Context::ModelExport, || {
                             std::panic::catch_unwind(|| {
-                                gradle_export::export_if_stale(root, cached)
+                                model_export::export_if_stale(
+                                    build.tool,
+                                    &build.root,
+                                    &build.cached,
+                                )
                             })
                         })
                         .unwrap_or_else(|_| {
-                            gradle_export::Export::Failed(gradle_export::ExportFailure::panicked())
+                            model_export::Export::Failed(model_export::ExportFailure::panicked())
                         })
                     })
                     .collect();
-                progress.end(Some(gradle_export::outcome_of(&exports).to_owned()));
+                progress.end(Some(model_export::outcome_of(&exports).to_owned()));
                 let took = started.elapsed();
                 let _ = sender.send(Task::ModelExported { exports, took });
             })
@@ -1209,7 +1237,7 @@ impl GlobalState {
             .model_files()
             .builds(&self.folders)
             .iter()
-            .filter_map(|build| gradle_export::cached_model(build))
+            .filter_map(|build| model_export::cached_model(build))
             .collect();
         let libraries: Vec<hir::LibrarySource> = self.host.library_stamps().into_keys().collect();
         let caches = cache_directory()
@@ -1400,11 +1428,11 @@ impl GlobalState {
 
     /// Every build's export ended: one that exported a model reloads the
     /// workspace (once); each failure is shown.
-    fn on_exports(&mut self, exports: Vec<gradle_export::Export>, took: Duration) {
+    fn on_exports(&mut self, exports: Vec<model_export::Export>, took: Duration) {
         self.exporting = false;
         let any_exported = exports
             .iter()
-            .any(|export| matches!(export, gradle_export::Export::Exported));
+            .any(|export| matches!(export, model_export::Export::Exported));
         for export in exports {
             self.on_export(export, took);
         }
@@ -1415,28 +1443,28 @@ impl GlobalState {
         }
     }
 
-    fn on_export(&mut self, export: gradle_export::Export, took: Duration) {
+    fn on_export(&mut self, export: model_export::Export, took: Duration) {
         let message = export.outcome();
         match &export {
-            gradle_export::Export::Failed(failure) => Event::warn("gradle-export-failed")
+            model_export::Export::Failed(failure) => Event::warn("model-export-failed")
                 .text("reason", failure.kind.name())
                 .number("exit-code", failure.exit_code.map_or(-1, i64::from))
                 .duration("took", took)
                 .emit(),
-            gradle_export::Export::UpToDate | gradle_export::Export::Exported => {
-                Event::info("gradle-export-finished")
+            model_export::Export::UpToDate | model_export::Export::Exported => {
+                Event::info("model-export-finished")
                     .text("outcome", message)
                     .duration("took", took)
                     .emit();
             }
         }
         match export {
-            gradle_export::Export::UpToDate | gradle_export::Export::Exported => {}
-            gradle_export::Export::Failed(failure) => {
+            model_export::Export::UpToDate | model_export::Export::Exported => {}
+            model_export::Export::Failed(failure) => {
                 self.notify::<notification::ShowMessage>(lsp_types::ShowMessageParams {
                     typ: lsp_types::MessageType::WARNING,
                     message: format!(
-                        "kotlin-analyzer couldn't export the Gradle model (libraries stay unknown):\n{}",
+                        "kotlin-analyzer couldn't export the build's model (libraries stay unknown):\n{}",
                         failure.detail
                     ),
                 })
@@ -1565,6 +1593,7 @@ impl GlobalState {
             .collect();
         globs.extend(gradle_export::build_file_globs());
         globs.push("**/pom.xml".to_owned());
+        globs.push("**/.mvn/**".to_owned());
         globs.push("**/.kotlin-analyzer/project.json".to_owned());
         if let Some(model) = &self.project_json {
             globs.push(model.display().to_string());
@@ -1587,8 +1616,9 @@ impl GlobalState {
     }
 
     /// Files changed on disk: sources not open in the editor are read
-    /// again; a Gradle build file may change the model (exported again if
-    /// so), the model file itself or a Maven POM reloads the workspace.
+    /// again; a build file may change the model (exported again if so), the
+    /// model file itself reloads the workspace, and so does a Maven POM —
+    /// the modules and directories it gives — before Maven exports again.
     fn on_watched_files(&mut self, changes: Vec<lsp_types::FileEvent>) {
         let mut model_changed = false;
         let mut build_changed = false;
@@ -1599,18 +1629,14 @@ impl GlobalState {
             let Some(path) = convert::path_of(&change.uri) else {
                 continue;
             };
-            if self.is_model_file(&path) || project_model::maven::is_pom(&path) {
-                model_changed = true;
+            let model_change = ModelChange::of(&path, self.is_model_file(&path));
+            model_changed |= model_change.reload;
+            build_changed |= model_change.export;
+            // A precompiled script plugin, `buildSrc`'s code: a build file
+            // that is also a source of the workspace.
+            let is_source = self.model.source_root_of(&path).is_some();
+            if model_change.touches_the_model() && !is_source {
                 continue;
-            }
-            if gradle_export::is_build_file(&path) {
-                build_changed = true;
-                // A precompiled script plugin, `buildSrc`'s code: also a
-                // source of the workspace.
-                let is_source = self.model.source_root_of(&path).is_some();
-                if !is_source {
-                    continue;
-                }
             }
             if syntax::Language::of_path(&path).is_none() {
                 continue;

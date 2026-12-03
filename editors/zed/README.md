@@ -214,7 +214,7 @@ Under `lsp.kotlin-analyzer`:
 
 - `binary.path` (and `arguments`, `env`): a binary instead of the one on
   the PATH or the download;
-- `initialization_options`: `{ "diagnostics": { "disabled": ["unused-import"], "experimental": false }, "gradleExport": true, "projectJson": "/path/to/project.json" }`;
+- `initialization_options`: `{ "diagnostics": { "disabled": ["unused-import"], "experimental": false }, "gradleExport": true, "mavenExport": true, "projectJson": "/path/to/project.json" }`;
 - `settings` (applied without a restart): `{ "diagnostics": { … }, "formatting": { "formatter": "ktfmt", "style": "google" } }`.
 
 ## Formatting

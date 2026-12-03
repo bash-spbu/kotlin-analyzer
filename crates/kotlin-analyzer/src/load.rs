@@ -449,7 +449,7 @@ mod tests {
             .collect();
         ProjectModel::new(
             PathBuf::from("/work"),
-            project_model::ModelOrigin::GradleExport,
+            project_model::ModelOrigin::Exported,
             Vec::new(),
             source_sets,
             None,
@@ -497,7 +497,7 @@ mod tests {
         let model_of = |source_set: project_model::SourceSet| {
             ProjectModel::new(
                 root.clone(),
-                project_model::ModelOrigin::GradleExport,
+                project_model::ModelOrigin::Exported,
                 vec![project_model::Module {
                     name: ":".to_owned(),
                     directory: root.clone(),

@@ -104,6 +104,7 @@ async function writeWorkspace(root: string): Promise<void> {
     path.join(root, ".vscode/settings.json"),
     JSON.stringify({
       "kotlin-analyzer.gradleExport": false,
+      "kotlin-analyzer.mavenExport": false,
       "kotlin-analyzer.formatting.path": path.join(root, "fake-ktrs"),
     }),
   );

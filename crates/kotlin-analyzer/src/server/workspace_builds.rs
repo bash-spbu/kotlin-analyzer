@@ -1,10 +1,52 @@
-//! The Gradle builds the workspace folders hold, and where each one's model
-//! comes from (`docs/spec/project-model.md`): a folder may be one build,
-//! hold several side by side, or be both.
+//! The builds the workspace folders hold, and where each one's model comes
+//! from (`docs/spec/project-model.md`): a folder may be one build, hold
+//! several side by side, or be both.
 
 use std::path::{Path, PathBuf};
 
-use super::gradle_export;
+use project_model::launcher::BuildTool;
+
+use super::model_export;
+
+/// Which build tools the server may run to export a model
+/// (`initializationOptions.gradleExport`, `mavenExport`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Exports {
+    pub(super) gradle: bool,
+    pub(super) maven: bool,
+}
+
+impl Default for Exports {
+    fn default() -> Exports {
+        Exports {
+            gradle: true,
+            maven: true,
+        }
+    }
+}
+
+impl Exports {
+    /// The tool that may export the build at `build`: none for a directory
+    /// that is no build, or whose tool the settings keep from running.
+    fn tool_of(self, build: &Path) -> Option<BuildTool> {
+        if project_model::gradle::is_build(build) {
+            return self.gradle.then_some(BuildTool::Gradle);
+        }
+        if project_model::maven::is_build(build) {
+            return self.maven.then_some(BuildTool::Maven);
+        }
+        None
+    }
+}
+
+/// A build the server exports itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BuildToExport {
+    pub(super) tool: BuildTool,
+    pub(super) root: PathBuf,
+    /// The cache file its model goes to.
+    pub(super) cached: PathBuf,
+}
 
 /// What decides each build's model, copied into the threads that walk the
 /// folders (finding builds reads the disk: never on the main thread).
@@ -14,6 +56,7 @@ pub(super) struct ModelFiles {
     pub(super) root: PathBuf,
     /// `initializationOptions.projectJson`.
     pub(super) project_json: Option<PathBuf>,
+    pub(super) exports: Exports,
 }
 
 impl ModelFiles {
@@ -57,18 +100,19 @@ impl ModelFiles {
         if project_model::project_json_in(build).is_file() {
             return None;
         }
-        gradle_export::cached_model(build).filter(|cached| cached.is_file())
+        model_export::cached_model(build).filter(|cached| cached.is_file())
     }
 
-    /// The builds of `folders` the server exports itself, each with the
-    /// cache file its model goes to: those whose model isn't given.
-    pub(super) fn builds_to_export(&self, folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    /// The builds of `folders` the server exports itself: those whose
+    /// model isn't given, by a tool it may run.
+    pub(super) fn builds_to_export(&self, folders: &[PathBuf]) -> Vec<BuildToExport> {
         self.builds(folders)
             .into_iter()
-            .filter(|build| !self.is_given(build) && project_model::gradle::is_build(build))
-            .filter_map(|build| {
-                let cached = gradle_export::cached_model(&build)?;
-                Some((build, cached))
+            .filter(|build| !self.is_given(build))
+            .filter_map(|root| {
+                let tool = self.exports.tool_of(&root)?;
+                let cached = model_export::cached_model(&root)?;
+                Some(BuildToExport { tool, root, cached })
             })
             .collect()
     }
@@ -96,6 +140,7 @@ mod tests {
         let files = ModelFiles {
             root: folder.clone(),
             project_json: None,
+            exports: Exports::default(),
         };
         let builds = files.builds(std::slice::from_ref(&folder));
         assert_eq!(
@@ -106,13 +151,14 @@ mod tests {
         let exported: Vec<PathBuf> = files
             .builds_to_export(std::slice::from_ref(&folder))
             .into_iter()
-            .map(|(build, _)| build)
+            .map(|build| build.root)
             .collect();
         assert_eq!(exported, builds);
 
         let given = ModelFiles {
             root: folder.clone(),
             project_json: Some(folder.join("model.json")),
+            exports: Exports::default(),
         };
         assert_eq!(
             given.builds(std::slice::from_ref(&folder)),
@@ -122,6 +168,54 @@ mod tests {
             given
                 .builds_to_export(std::slice::from_ref(&folder))
                 .is_empty()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_maven_build_is_exported_by_maven_and_each_tool_only_when_the_settings_let_it() {
+        let folder = std::env::temp_dir().join(format!(
+            "kotlin-analyzer-workspace-tools-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        write(&folder.join("ledger/settings.gradle.kts"), "");
+        write(
+            &folder.join("shop/pom.xml"),
+            "<project><groupId>org.example</groupId><artifactId>shop</artifactId></project>",
+        );
+        let exported = |exports: Exports| -> Vec<(BuildTool, PathBuf)> {
+            let files = ModelFiles {
+                root: folder.clone(),
+                project_json: None,
+                exports,
+            };
+            files
+                .builds_to_export(std::slice::from_ref(&folder))
+                .into_iter()
+                .map(|build| (build.tool, build.root))
+                .collect()
+        };
+        assert_eq!(
+            exported(Exports::default()),
+            [
+                (BuildTool::Gradle, folder.join("ledger")),
+                (BuildTool::Maven, folder.join("shop"))
+            ]
+        );
+        assert_eq!(
+            exported(Exports {
+                gradle: true,
+                maven: false
+            }),
+            [(BuildTool::Gradle, folder.join("ledger"))]
+        );
+        assert_eq!(
+            exported(Exports {
+                gradle: false,
+                maven: true
+            }),
+            [(BuildTool::Maven, folder.join("shop"))]
         );
         std::fs::remove_dir_all(&folder).unwrap();
     }

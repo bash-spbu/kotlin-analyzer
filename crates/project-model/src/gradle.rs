@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::jdk::{JavaEnvironment, Releases};
+use crate::launcher::{BuildTool, Launcher};
 
 /// The Gradle wrapper script's file name in a build's root: on Windows the
 /// batch file next to the shell script.
@@ -14,69 +15,16 @@ pub const WRAPPER: &str = if cfg!(windows) {
     "gradlew"
 };
 
-/// What starts the build's Gradle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Launcher {
-    /// The build's wrapper, run itself.
-    Wrapper(PathBuf),
-    /// The wrapper without its executable bit (a ZIP download, a checkout
-    /// that lost the mode): `sh` runs it.
-    WrapperThroughShell(PathBuf),
-    /// No wrapper: `gradle` on `PATH`.
-    OnPath,
-}
-
-impl Launcher {
-    /// The launcher of the build at `root`.
-    pub fn of(root: &Path) -> Launcher {
-        let wrapper = root.join(WRAPPER);
-        if !wrapper.is_file() {
-            return Launcher::OnPath;
-        }
-        if is_executable(&wrapper) {
-            Launcher::Wrapper(wrapper)
-        } else {
-            Launcher::WrapperThroughShell(wrapper)
-        }
-    }
-
-    /// What's named when it can't be run: the wrapper, or `gradle`.
-    pub fn program(&self) -> PathBuf {
-        match self {
-            Launcher::Wrapper(wrapper) | Launcher::WrapperThroughShell(wrapper) => wrapper.clone(),
-            Launcher::OnPath => PathBuf::from("gradle"),
-        }
-    }
-
-    fn command(&self) -> Command {
-        match self {
-            Launcher::Wrapper(wrapper) => Command::new(wrapper),
-            Launcher::WrapperThroughShell(wrapper) => {
-                let mut command = Command::new("sh");
-                command.arg(wrapper);
-                command
-            }
-            Launcher::OnPath => Command::new("gradle"),
-        }
-    }
-}
-
-#[cfg(unix)]
-fn is_executable(file: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_file: &Path) -> bool {
-    true
+/// What starts the build at `root`'s Gradle: its wrapper, else `gradle`.
+pub fn launcher(root: &Path) -> Launcher {
+    Launcher::of(root, BuildTool::Gradle)
 }
 
 /// The build at `root`'s Gradle, run in `root`: `JAVA_HOME` is set when
 /// `java`'s usual JDK isn't one the wrapper's Gradle version runs on and
 /// an installed one is, or when the JDK is a downloaded one.
 pub fn command(root: &Path, java: &JavaEnvironment) -> Command {
-    let mut command = Launcher::of(root).command();
+    let mut command = launcher(root).command();
     let runtime = match wrapper_version(root) {
         Some(version) => java.runtime_within(version.java_releases()),
         None => java.runtime(),
@@ -312,14 +260,14 @@ mod tests {
     #[test]
     fn a_build_runs_its_own_wrapper_else_gradle_on_the_path() {
         let root = scratch("wrapper");
-        assert_eq!(Launcher::of(&root), Launcher::OnPath);
+        assert_eq!(launcher(&root), Launcher::OnPath("gradle"));
         assert_eq!(
             command(&root, &JavaEnvironment::default()).get_program(),
             "gradle"
         );
         std::fs::write(root.join(WRAPPER), "").unwrap();
         make_executable(&root.join(WRAPPER));
-        assert_eq!(Launcher::of(&root), Launcher::Wrapper(root.join(WRAPPER)));
+        assert_eq!(launcher(&root), Launcher::Wrapper(root.join(WRAPPER)));
         let wrapper = command(&root, &JavaEnvironment::default());
         assert_eq!(wrapper.get_program(), root.join(WRAPPER).as_os_str());
         assert_eq!(wrapper.get_current_dir(), Some(root.as_path()));
@@ -344,14 +292,14 @@ mod tests {
         std::fs::write(&wrapper, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
-            Launcher::of(&root),
+            launcher(&root),
             Launcher::WrapperThroughShell(wrapper.clone())
         );
         let through_shell = command(&root, &JavaEnvironment::default());
         assert_eq!(through_shell.get_program(), "sh");
         let arguments: Vec<&std::ffi::OsStr> = through_shell.get_args().collect();
         assert_eq!(arguments, [wrapper.as_os_str()]);
-        assert_eq!(Launcher::of(&root).program(), wrapper);
+        assert_eq!(launcher(&root).program(), wrapper);
         let _ = std::fs::remove_dir_all(&root);
     }
 

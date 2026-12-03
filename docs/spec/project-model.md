@@ -224,8 +224,47 @@ reported in it (diagnostics.md).
    | `<type>test-jar</type>` or `<classifier>tests</classifier>` | as its scope says — the module's test code, not its main code |
 
    A module's test sees its main. Dependencies on anything else are
-   libraries, which are unknown, as by convention. A `pom.xml` changed on
-   disk reads the workspace again.
+   libraries.
+
+   **Libraries come from Maven itself.** When no model is given, the
+   server exports the build's model in the background, as for Gradle: it
+   runs the build's `mvnw` (else `mvn` on the PATH; `JAVA_HOME` set to the
+   JDK it found, jdk.md) in the build's root with `--batch-mode --quiet
+   --fail-never` and three goals of the dependency (3.11.0) and help
+   (3.5.1) plugins, named by version so the build's own plugin
+   management doesn't pick an older one (3.9.0 writes each module's JSON
+   tree over the last one's), in this order: `dependency:tree` writes
+   each module's dependencies as Maven resolved them (versions,
+   exclusions and scopes after mediation) as JSON, `help:evaluate` the
+   local repository, and `dependency:go-offline` downloads every module's
+   libraries (without building a module: another module of the build
+   isn't needed there). The download is last because it also resolves the
+   build's plugins, and a goal that fails in a module skips that module's
+   later goals. All of it goes to the cache, nothing to the project. The model in the cache is the POMs' — modules, source
+   directories, module dependencies — with each source set's libraries
+   from the tree:
+
+   | the tree's scope | on the classpath of |
+   |---|---|
+   | `compile`, `provided`, `system` | main and test |
+   | `runtime`, `test` | test |
+
+   A module of the build in the tree, at any depth, is a module dependency
+   (as its scope and type say, above) rather than a library; the libraries
+   under it are the module's too. A library is its jar in the local
+   repository, with the `-sources.jar` beside it when there is one (Maven
+   isn't asked for sources: it resolves them only for a built build). A
+   source set missing a library's jar (offline, a failed download), or of
+   a module Maven wrote no tree for, has a partial classpath. Without an
+   export — Maven missing or failing, `mavenExport: false` — libraries are
+   unknown, as by convention, and a failed export is shown with
+   `window/showMessage`.
+
+   The export is redone when the build files changed, with the stamp as
+   for Gradle: the POMs of the build's modules and of their parents found
+   on disk, and the `.mvn` directory's files (`maven.config`,
+   `jvm.config`, `extensions.xml`, the wrapper's properties). A `pom.xml`
+   changed on disk reads the workspace again at once and exports again.
 
 
 
@@ -243,6 +282,8 @@ text didn't change. A load started while another runs supersedes it.
   `.kotlin-analyzer/project.json` in the root;
 - `gradleExport` (default `true`): let the server export the Gradle model
   when none is given;
+- `mavenExport` (default `true`): let the server run Maven to export a
+  Maven build's model (its libraries) when none is given;
 - `sourcePaths`: extra source directories (each becomes its own module);
 - `ignorePatterns`: gitignore-style patterns of files not to analyse;
 - `diagnostics.disabled`: names of checks to turn off; `diagnostics.experimental`:

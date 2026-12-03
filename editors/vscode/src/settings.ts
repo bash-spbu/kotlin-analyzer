@@ -12,6 +12,7 @@ export interface ServerSettings {
 
 export interface InitializationOptions extends ServerSettings {
   gradleExport: boolean;
+  mavenExport: boolean;
   projectJson?: string;
 }
 
@@ -50,6 +51,7 @@ export function initializationOptions(
   return {
     ...serverSettings(configuration, formatterPath),
     gradleExport: configuration.get<boolean>("gradleExport") ?? true,
+    mavenExport: configuration.get<boolean>("mavenExport") ?? true,
     ...(projectJson ? { projectJson } : {}),
   };
 }
@@ -59,5 +61,6 @@ export const RESTART_SETTINGS = [
   "kotlin-analyzer.server",
   "kotlin-analyzer.java.enable",
   "kotlin-analyzer.gradleExport",
+  "kotlin-analyzer.mavenExport",
   "kotlin-analyzer.projectJson",
 ];

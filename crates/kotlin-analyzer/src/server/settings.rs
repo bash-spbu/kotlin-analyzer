@@ -66,6 +66,21 @@ pub(super) fn agent_socket_directory(options: Option<&Value>) -> Option<PathBuf>
     }
 }
 
+/// Which build tools `initializationOptions` lets the server run to
+/// export a model: `gradleExport`, `mavenExport`, each on unless `false`.
+pub(super) fn exports(options: Option<&Value>) -> super::workspace_builds::Exports {
+    let allowed = |name: &str| {
+        options
+            .and_then(|options| options.get(name))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    };
+    super::workspace_builds::Exports {
+        gradle: allowed("gradleExport"),
+        maven: allowed("mavenExport"),
+    }
+}
+
 /// The code lens settings in `initializationOptions`.
 pub(super) fn code_lens_config(options: Option<&Value>) -> CodeLensConfig {
     options
@@ -244,5 +259,20 @@ mod tests {
             LocationsCommand::KotlinAnalyzer
         );
         assert_eq!(changed_code_lens_config(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn each_build_tools_export_is_on_unless_turned_off() {
+        use serde_json::json;
+        let on = super::super::workspace_builds::Exports {
+            gradle: true,
+            maven: true,
+        };
+        assert_eq!(exports(None), on);
+        assert_eq!(exports(Some(&json!({ "gradleExport": "no" }))), on);
+        let maven_off = exports(Some(&json!({ "mavenExport": false })));
+        assert!(maven_off.gradle && !maven_off.maven);
+        let gradle_off = exports(Some(&json!({ "gradleExport": false })));
+        assert!(!gradle_off.gradle && gradle_off.maven);
     }
 }

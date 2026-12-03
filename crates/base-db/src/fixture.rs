@@ -298,7 +298,7 @@ fn model_of(files: &[FixtureFile]) -> ProjectModel {
     }
     ProjectModel::new(
         PathBuf::from("/"),
-        ModelOrigin::GradleExport,
+        ModelOrigin::Exported,
         modules,
         source_sets,
         None,

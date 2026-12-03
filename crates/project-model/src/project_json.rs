@@ -2,65 +2,96 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Classpath, CompilerOptions, Jdk, Library, LoadError, ModelOrigin, Module, ModuleId, Platform,
     ProjectModel, SourceSet, SourceSetId, SourceSetKind, WarningLevel,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectFile {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     jdk: Option<JdkEntry>,
     modules: Vec<ModuleEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct JdkEntry {
     home: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
     release: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleEntry {
     path: String,
     directory: PathBuf,
     /// Absent from a model exported before it was: `build/` then.
+    #[serde(skip_serializing_if = "Option::is_none")]
     build_directory: Option<PathBuf>,
     source_sets: Vec<SourceSetEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceSetEntry {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     classpath: Option<String>,
     source_directories: Vec<PathBuf>,
     #[serde(default)]
     module_dependencies: Vec<ModuleDependencyEntry>,
     #[serde(default)]
     libraries: Vec<LibraryEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     compiler_options: Option<CompilerOptionsEntry>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CompilerOptionsEntry {
     warnings_as_errors: bool,
     suppress_warnings: bool,
     warning_levels: std::collections::BTreeMap<String, String>,
     opt_in: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     api_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     language_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     jdk_release: Option<u32>,
 }
 
 impl CompilerOptionsEntry {
+    fn of(options: &CompilerOptions) -> CompilerOptionsEntry {
+        let level_name = |level: WarningLevel| match level {
+            WarningLevel::Error => "error",
+            WarningLevel::Warning => "warning",
+            WarningLevel::Disabled => "disabled",
+        };
+        CompilerOptionsEntry {
+            warnings_as_errors: options.warnings_as_errors,
+            suppress_warnings: options.suppress_warnings,
+            warning_levels: options
+                .warning_levels
+                .iter()
+                .map(|(name, level)| (name.clone(), level_name(*level).to_owned()))
+                .collect(),
+            opt_in: options.opt_in.clone(),
+            api_version: options.api_version.clone(),
+            language_version: options.language_version.clone(),
+            jdk_release: options.jdk_release,
+        }
+    }
+
     fn options(&self) -> CompilerOptions {
         CompilerOptions {
             declared: true,
@@ -87,22 +118,97 @@ impl CompilerOptionsEntry {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleDependencyEntry {
     module: String,
     source_set: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LibraryEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
     coordinates: Option<String>,
     jar: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sources_jar: Option<PathBuf>,
 }
 
 const SUPPORTED_VERSION: u32 = 1;
+
+/// `model` as a `project.json` that [`parse`] reads back to it.
+pub(crate) fn write(model: &ProjectModel) -> String {
+    let file = ProjectFile {
+        version: SUPPORTED_VERSION,
+        jdk: model.jdk.as_ref().map(|jdk| JdkEntry {
+            home: jdk.home.clone(),
+            release: jdk.release,
+        }),
+        modules: model
+            .modules
+            .iter()
+            .map(|module| ModuleEntry {
+                path: module.name.clone(),
+                directory: module.directory.clone(),
+                build_directory: Some(module.build_directory.clone()),
+                source_sets: module
+                    .source_sets
+                    .iter()
+                    .map(|id| source_set_entry(model, model.source_set(*id)))
+                    .collect(),
+            })
+            .collect(),
+    };
+    serde_json::to_string_pretty(&file).expect("a model is JSON")
+}
+
+fn source_set_entry(model: &ProjectModel, source_set: &SourceSet) -> SourceSetEntry {
+    let kind = match source_set.kind {
+        SourceSetKind::Main => "main",
+        SourceSetKind::TestFixtures => "testFixtures",
+        SourceSetKind::Test => "test",
+    };
+    let platform = match source_set.platform {
+        Platform::Jvm => "jvm",
+        Platform::NotJvm => "other",
+    };
+    let classpath = match source_set.classpath {
+        Classpath::Complete => "complete",
+        Classpath::Partial => "partial",
+    };
+    SourceSetEntry {
+        name: source_set.name.clone(),
+        kind: Some(kind.to_owned()),
+        platform: Some(platform.to_owned()),
+        classpath: Some(classpath.to_owned()),
+        source_directories: source_set.directories.clone(),
+        module_dependencies: source_set
+            .dependencies
+            .iter()
+            .map(|id| {
+                let dependency = model.source_set(*id);
+                ModuleDependencyEntry {
+                    module: model.module(dependency.module).name.clone(),
+                    source_set: dependency.name.clone(),
+                }
+            })
+            .collect(),
+        libraries: source_set
+            .libraries
+            .iter()
+            .map(|library| LibraryEntry {
+                coordinates: library.coordinates.clone(),
+                jar: library.jar.clone(),
+                sources_jar: library.sources_jar.clone(),
+            })
+            .collect(),
+        compiler_options: source_set
+            .compiler
+            .declared
+            .then(|| CompilerOptionsEntry::of(&source_set.compiler)),
+    }
+}
 
 pub(crate) fn parse(root: &Path, text: &str) -> Result<ProjectModel, LoadError> {
     let file: ProjectFile =
@@ -231,7 +337,7 @@ pub(crate) fn parse(root: &Path, text: &str) -> Result<ProjectModel, LoadError> 
     });
     Ok(ProjectModel::new(
         root.to_path_buf(),
-        ModelOrigin::GradleExport,
+        ModelOrigin::Exported,
         modules,
         source_sets,
         jdk,
@@ -295,7 +401,7 @@ mod tests {
     #[test]
     fn modules_source_sets_and_dependencies_are_read() {
         let model = parse(Path::new("/work"), SAMPLE).unwrap();
-        assert_eq!(model.origin, ModelOrigin::GradleExport);
+        assert_eq!(model.origin, ModelOrigin::Exported);
         assert_eq!(model.modules.len(), 2);
         let api_main = model.modules[1].source_sets[0];
         let api_test = model.modules[1].source_sets[1];
@@ -367,9 +473,7 @@ mod tests {
         assert_eq!(origin_of("/work/README.kt"), None);
     }
 
-    #[test]
-    fn compiler_options_are_read_and_say_what_a_warning_becomes() {
-        let text = r#"{
+    const COMPILER_OPTIONS_SAMPLE: &str = r#"{
           "version": 1,
           "modules": [
             { "path": ":app", "directory": "app", "sourceSets": [
@@ -383,6 +487,10 @@ mod tests {
             ]}
           ]
         }"#;
+
+    #[test]
+    fn compiler_options_are_read_and_say_what_a_warning_becomes() {
+        let text = COMPILER_OPTIONS_SAMPLE;
         let model = parse(Path::new("/work"), text).unwrap();
         let main = &model.source_sets[0].compiler;
         assert!(main.declared);
@@ -420,5 +528,23 @@ mod tests {
     fn an_unknown_version_is_refused() {
         let result = parse(Path::new("/work"), r#"{"version": 9, "modules": []}"#);
         assert!(matches!(result, Err(LoadError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_written_model_reads_back_as_it_was() {
+        for sample in [SAMPLE, COMPILER_OPTIONS_SAMPLE] {
+            let mut model = parse(Path::new("/work"), sample).unwrap();
+            // Maven's build directory: not the one assumed when none is given.
+            model.modules[0].build_directory = PathBuf::from("/work/common/target");
+            let read_back = parse(Path::new("/elsewhere"), &write(&model)).unwrap();
+            assert_eq!(read_back.modules, model.modules);
+            assert_eq!(read_back.source_sets, model.source_sets);
+            assert_eq!(read_back.jdk, model.jdk);
+            assert_eq!(
+                read_back
+                    .source_root_of(Path::new("/work/api/build/generated-sources/openapi/A.kt")),
+                model.source_root_of(Path::new("/work/api/build/generated-sources/openapi/A.kt"))
+            );
+        }
     }
 }

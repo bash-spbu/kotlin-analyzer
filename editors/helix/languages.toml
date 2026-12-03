@@ -4,7 +4,7 @@
 [language-server.kotlin-analyzer]
 command = "kotlin-analyzer"
 # Sent as the server's initializationOptions; see editors/helix/README.md.
-config = { diagnostics = { disabled = [], experimental = false }, gradleExport = true }
+config = { diagnostics = { disabled = [], experimental = false }, gradleExport = true, mavenExport = true }
 
 # Helix starts the server in the outermost directory holding one of `roots`
 # (up to the workspace's version-control root): the Gradle build's root.

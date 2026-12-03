@@ -108,7 +108,7 @@ Settings in `initializationOptions`: `diagnostics.disabled`,
 `true` by default), `codeLens.locationsCommand`,
 `agentSockets` (`false`, or the directory of the sockets agents ask on —
 see agents.md),
-`gradleExport`, `projectJson`, and `log` (`"info"`, `"debug"`; see
+`gradleExport`, `mavenExport`, `projectJson`, and `log` (`"info"`, `"debug"`; see
 logging.md). A value not understood is the default. `diagnostics`,
 `formatting`, `codeLens` and `log` may also change in `workspace/didChangeConfiguration`
 (under `kotlin-analyzer`, or at the top); a `formatting` there replaces the

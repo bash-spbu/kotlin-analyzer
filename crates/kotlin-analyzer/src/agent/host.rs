@@ -29,11 +29,12 @@ pub(crate) struct OwnHost {
 
 impl OwnHost {
     /// Starts the server for `root`, listening on `sockets`; exporting
-    /// the Gradle model in the background when `gradle_export`.
+    /// the build model (Gradle's or Maven's) in the background when
+    /// `model_export`.
     pub(crate) fn start(
         root: &Path,
         sockets: &Path,
-        gradle_export: bool,
+        model_export: bool,
     ) -> Result<OwnHost, String> {
         let (server, connection) = Connection::memory();
         let thread = std::thread::Builder::new()
@@ -56,7 +57,7 @@ impl OwnHost {
                 "processId": std::process::id(),
                 "rootUri": uri.as_str(),
                 "capabilities": {},
-                "initializationOptions": { "agentSockets": sockets, "gradleExport": gradle_export },
+                "initializationOptions": initialization_options(sockets, model_export),
             }),
         )?;
         host.notify("initialized", json!({}));
@@ -184,4 +185,28 @@ fn sources(root: &Path) -> HashMap<PathBuf, Seen> {
             ))
         })
         .collect()
+}
+
+/// The options a host this process starts gets: its sockets, and whether
+/// it exports the build model — Gradle's and Maven's alike.
+fn initialization_options(sockets: &Path, model_export: bool) -> serde_json::Value {
+    json!({
+        "agentSockets": sockets,
+        "gradleExport": model_export,
+        "mavenExport": model_export,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_started_without_model_export_runs_neither_gradle_nor_maven() {
+        let options = initialization_options(Path::new("/sockets"), false);
+        assert_eq!(options["gradleExport"], false);
+        assert_eq!(options["mavenExport"], false);
+        let exporting = initialization_options(Path::new("/sockets"), true);
+        assert_eq!(exporting["mavenExport"], true);
+    }
 }

@@ -24,7 +24,7 @@ struct Client {
 
 impl Client {
     fn start(root: &Path) -> Client {
-        Client::start_with(root, json!({ "gradleExport": false }))
+        Client::start_with(root, json!({ "gradleExport": false, "mavenExport": false }))
     }
 
     fn start_with(root: &Path, initialization_options: Value) -> Client {
@@ -2543,4 +2543,34 @@ fn a_workspace_check_in_several_batches_reports_every_file_once() {
     );
     client.shut_down();
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_pom_reloads_and_exports_maven_settings_and_gradle_files_export_the_model_file_reloads() {
+    use super::ModelChange;
+    let change = |path: &str, is_model_file: bool| ModelChange::of(Path::new(path), is_model_file);
+    let both = ModelChange {
+        reload: true,
+        export: true,
+    };
+    let export_only = ModelChange {
+        reload: false,
+        export: true,
+    };
+    let reload_only = ModelChange {
+        reload: true,
+        export: false,
+    };
+    let neither = ModelChange {
+        reload: false,
+        export: false,
+    };
+    assert_eq!(change("/shop/api/pom.xml", false), both);
+    assert_eq!(change("/shop/.mvn/maven.config", false), export_only);
+    assert_eq!(change("/app/build.gradle.kts", false), export_only);
+    assert_eq!(
+        change("/app/.kotlin-analyzer/project.json", true),
+        reload_only
+    );
+    assert_eq!(change("/app/src/main/kotlin/App.kt", false), neither);
 }

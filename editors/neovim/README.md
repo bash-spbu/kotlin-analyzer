@@ -76,6 +76,7 @@ require("kotlin_analyzer").setup({
     diagnostics = { disabled = { "unused-import" }, experimental = false },
     codeLens = { references = true, hierarchy = true, tests = true },
     gradleExport = true,
+    mavenExport = true,
     projectJson = nil,  -- a model exported beforehand
   },
   lsp = {},             -- anything else for vim.lsp.config: on_attach, capabilities, …

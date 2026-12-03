@@ -10,6 +10,7 @@ mod builds;
 mod convention;
 pub mod gradle;
 pub mod jdk;
+pub mod launcher;
 pub mod maven;
 mod project_json;
 pub mod user_directories;
@@ -24,9 +25,9 @@ pub use convention::{is_excluded_directory, never_holds_sources};
 /// Where the model's facts came from — how far they can be trusted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ModelOrigin {
-    /// Exported by Gradle: module dependencies and library versions are the
-    /// build's own.
-    GradleExport,
+    /// Exported by the build (Gradle's init script, Maven's dependency
+    /// tree): module dependencies and library versions are the build's own.
+    Exported,
     /// Guessed from directory layout: every module may see every other one,
     /// and libraries are unknown.
     DirectoryConvention,
@@ -329,6 +330,12 @@ impl ProjectModel {
             return Ok(maven::read(root));
         }
         Ok(convention::discover(root))
+    }
+
+    /// The model as a `project.json` ([`ProjectModel::load`] reads it
+    /// back): what an export writes to the cache.
+    pub fn to_project_json(&self) -> String {
+        project_json::write(self)
     }
 
     pub fn source_set(&self, id: SourceSetId) -> &SourceSet {

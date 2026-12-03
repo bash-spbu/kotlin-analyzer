@@ -60,7 +60,7 @@ the `PATH`. `python3` must be on the `PATH`; the tasks are run by
 ```toml
 [language-server.kotlin-analyzer]
 command = "kotlin-analyzer"
-config = { diagnostics = { disabled = ["unused-import"], experimental = false }, gradleExport = true, projectJson = "/path/to/project.json" }
+config = { diagnostics = { disabled = ["unused-import"], experimental = false }, gradleExport = true, mavenExport = true, projectJson = "/path/to/project.json" }
 ```
 
 - `diagnostics.disabled`: checks that don't run. The checks are `syntax`,
@@ -75,6 +75,7 @@ config = { diagnostics = { disabled = ["unused-import"], experimental = false },
   `return-type-mismatch` and `type-mismatch`.
 - `diagnostics.experimental`: also run checks that are still experimental.
 - `gradleExport`: export the Gradle model on start.
+- `mavenExport`: export the Maven build's libraries on start.
 - `projectJson`: a model exported beforehand.
 
 Inlay type hints need `display-inlay-hints = true` under `[editor.lsp]` in

@@ -15,5 +15,6 @@ return {
   init_options = {
     diagnostics = { disabled = {}, experimental = false },
     gradleExport = true,
+    mavenExport = true,
   },
 }

@@ -278,8 +278,8 @@ fn query_of(
 /// sockets, and the hosts it started itself.
 pub(crate) struct Hosts {
     sockets: PathBuf,
-    /// Whether a host this process starts exports the Gradle model.
-    gradle_export: bool,
+    /// Whether a host this process starts exports the build model (Gradle's or Maven's).
+    model_export: bool,
     connections: HashMap<PathBuf, HostConnection>,
     own: HashMap<PathBuf, OwnHost>,
     next_id: u64,
@@ -294,7 +294,7 @@ impl Hosts {
     pub(crate) fn new(sockets: PathBuf) -> Hosts {
         Hosts {
             sockets,
-            gradle_export: true,
+            model_export: true,
             connections: HashMap::new(),
             own: HashMap::new(),
             next_id: 0,
@@ -315,7 +315,7 @@ impl Hosts {
             return HostConnection::of(stream);
         }
         if !self.own.contains_key(root) {
-            let host = OwnHost::start(root, &self.sockets, self.gradle_export)?;
+            let host = OwnHost::start(root, &self.sockets, self.model_export)?;
             self.own.insert(root.to_path_buf(), host);
         }
         let started = Instant::now();
@@ -467,7 +467,7 @@ mod tests {
 
     fn hosts(sockets: &Path) -> Hosts {
         let mut hosts = Hosts::new(sockets.to_path_buf());
-        hosts.gradle_export = false;
+        hosts.model_export = false;
         hosts
     }
 
