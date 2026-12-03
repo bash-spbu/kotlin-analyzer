@@ -2574,3 +2574,29 @@ fn a_pom_reloads_and_exports_maven_settings_and_gradle_files_export_the_model_fi
     );
     assert_eq!(change("/app/src/main/kotlin/App.kt", false), neither);
 }
+
+#[test]
+fn a_workspace_diagnostic_pull_an_edit_cancels_is_asked_again() {
+    let (sender, receiver) = crossbeam_channel::unbounded();
+    let mut state = super::GlobalState::new(sender, std::env::temp_dir(), None);
+    let cancelled_while_planned = RequestId::from(1);
+    let cancelled_mid_check = RequestId::from(2);
+    for request in [&cancelled_while_planned, &cancelled_mid_check] {
+        state
+            .in_flight
+            .insert(request.clone(), std::sync::Arc::default());
+    }
+
+    state.on_check_planned(cancelled_while_planned, Err(ide::Cancelled::PendingWrite));
+    state.on_check_batch(cancelled_mid_check, Err(ide::Cancelled::PendingWrite));
+
+    for expected in [1, 2] {
+        let Ok(Message::Response(response)) = receiver.try_recv() else {
+            panic!("request {expected} wasn't answered");
+        };
+        assert_eq!(response.id, RequestId::from(expected));
+        let error = response.response_result.unwrap_err();
+        assert_eq!(error.code, lsp_server::ErrorCode::ServerCancelled as i32);
+        assert_eq!(error.data.unwrap()["retriggerRequest"], true);
+    }
+}
