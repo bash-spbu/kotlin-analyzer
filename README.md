@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="kotlin-analyzer: a lightweight Kotlin language server in Rust, built like rust-analyzer, with type inference, data-flow analysis, a debugger, a decompiler, the ktrs formatter and an MCP server built in. It serves many large projects (ktor, Spring backends, nowinandroid, kotlinconf-app) with sub-millisecond hover, a 2.5-second load and about 200 MB of memory, through extensions for Zed, VS Code, Neovim and Helix, and your AI agent adapts it to your project in a few hundred lines.">
+  <img src="docs/banner.svg" width="100%" alt="kotlin-analyzer: a lightweight Kotlin language server in Rust, built like rust-analyzer, with type inference, data-flow analysis, a debugger, a decompiler, the ktrs formatter and an MCP server built in. It runs on macOS, Linux and Windows, reads Gradle and Maven builds, and serves many large projects (ktor, Spring backends, nowinandroid, kotlinconf-app) with sub-millisecond hover, a 2.5-second load and about 200 MB of memory, through extensions for Zed, VS Code, Neovim and Helix, and your AI agent adapts it to your project in a few hundred lines.">
 </p>
 
 # kotlin-analyzer
