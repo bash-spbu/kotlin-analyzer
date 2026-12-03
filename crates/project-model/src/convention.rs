@@ -1,6 +1,6 @@
 //! The model guessed from directory layout, when Gradle hasn't exported one:
-//! a module per `build.gradle(.kts)`, a source set per `src/<name>/kotlin`
-//! or `src/<name>/java`.
+//! a module per `build.gradle(.kts)` under the root and under the builds it
+//! includes, a source set per `src/<name>/kotlin` or `src/<name>/java`.
 
 use std::path::{Path, PathBuf};
 
@@ -19,29 +19,32 @@ pub fn is_excluded_directory(name: &str) -> bool {
 }
 
 pub(crate) fn discover(root: &Path) -> ProjectModel {
-    let mut module_directories: Vec<PathBuf> = walkdir::WalkDir::new(root)
+    let mut module_directories: Vec<(PathBuf, String)> = module_directories_under(root)
         .into_iter()
-        .filter_entry(|entry| {
-            let is_root = entry.depth() == 0;
-            let name = entry.file_name().to_string_lossy();
-            is_root || !(entry.file_type().is_dir() && is_excluded_directory(&name))
+        .map(|directory| {
+            let path = gradle_path(root, &directory);
+            (directory, path)
         })
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            entry.file_type().is_file() && (name == "build.gradle" || name == "build.gradle.kts")
-        })
-        .filter_map(|entry| entry.path().parent().map(Path::to_path_buf))
         .collect();
     if module_directories.is_empty() {
-        module_directories.push(root.to_path_buf());
+        module_directories.push((root.to_path_buf(), ":".to_owned()));
+    }
+    // An included build under the root is walked with it already.
+    let outside_root = crate::gradle::included_builds(root)
+        .into_iter()
+        .filter(|build| !build.directory.starts_with(root));
+    for build in outside_root {
+        for directory in module_directories_under(&build.directory) {
+            let path = build.module_path(&directory);
+            module_directories.push((directory, path));
+        }
     }
     module_directories.sort();
-    module_directories.dedup();
+    module_directories.dedup_by(|first, second| first.0 == second.0);
 
     let mut modules = Vec::new();
     let mut source_sets: Vec<SourceSet> = Vec::new();
-    for directory in module_directories {
+    for (directory, gradle_path) in module_directories {
         let module_id = ModuleId(modules.len() as u32);
         let mut ids = Vec::new();
         for (name, directories) in source_sets_by_convention(&directory) {
@@ -62,7 +65,7 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
             });
         }
         modules.push(Module {
-            gradle_path: gradle_path(root, &directory),
+            gradle_path,
             build_directory: Module::default_build_directory(&directory),
             directory,
             source_sets: ids,
@@ -97,6 +100,24 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
         source_sets,
         None,
     )
+}
+
+/// The directories under `directory` holding a `build.gradle(.kts)`.
+fn module_directories_under(directory: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(directory)
+        .into_iter()
+        .filter_entry(|entry| {
+            let is_root = entry.depth() == 0;
+            let name = entry.file_name().to_string_lossy();
+            is_root || !(entry.file_type().is_dir() && is_excluded_directory(&name))
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            entry.file_type().is_file() && (name == "build.gradle" || name == "build.gradle.kts")
+        })
+        .filter_map(|entry| entry.path().parent().map(Path::to_path_buf))
+        .collect()
 }
 
 /// Kotlin Multiplatform's common source sets: `commonMain`, `commonTest`.
@@ -185,6 +206,47 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn included_builds_outside_the_root_are_modules_too() {
+        let workspace =
+            std::env::temp_dir().join(format!("ka-convention-included-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&workspace);
+        let root = workspace.join("main");
+        touch(&root.join("app/build.gradle.kts"));
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\")\nincludeBuild(\"../shared\")\n",
+        )
+        .unwrap();
+        touch(&root.join("app/src/main/kotlin/App.kt"));
+        touch(&workspace.join("shared/settings.gradle.kts"));
+        touch(&workspace.join("shared/lib/build.gradle.kts"));
+        touch(&workspace.join("shared/lib/src/main/kotlin/Lib.kt"));
+        // Not included: not a module.
+        touch(&workspace.join("other/build.gradle.kts"));
+        touch(&workspace.join("other/src/main/kotlin/Other.kt"));
+
+        let model = discover(&root);
+        let paths: Vec<&str> = model
+            .modules
+            .iter()
+            .map(|module| module.gradle_path.as_str())
+            .collect();
+        assert_eq!(paths, [":app", ":shared:lib"]);
+        let app = model
+            .source_set_of(&root.join("app/src/main/kotlin/App.kt"))
+            .unwrap();
+        let lib = model
+            .source_set_of(&workspace.join("shared/lib/src/main/kotlin/Lib.kt"))
+            .unwrap();
+        assert!(model.visible_source_sets(app).contains(&lib));
+        assert_eq!(
+            model.source_set_of(&workspace.join("other/src/main/kotlin/Other.kt")),
+            None
+        );
+        std::fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[test]

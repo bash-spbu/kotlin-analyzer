@@ -91,6 +91,107 @@ pub fn command(root: &Path, java: &JavaEnvironment) -> Command {
     command
 }
 
+/// A build the build at a root includes (`includeBuild("../shared")`, also
+/// in `pluginManagement`), directly or through another included build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncludedBuild {
+    /// Its name in the build tree: its directory's (`:shared:lib` is its
+    /// `:lib`).
+    pub name: String,
+    pub directory: PathBuf,
+}
+
+impl IncludedBuild {
+    /// The build-tree path of its project at `module_directory`:
+    /// `:shared`, `:shared:lib`.
+    pub fn module_path(&self, module_directory: &Path) -> String {
+        let relative = module_directory
+            .strip_prefix(&self.directory)
+            .unwrap_or(module_directory);
+        std::iter::once(self.name.clone())
+            .chain(
+                relative
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy().into_owned()),
+            )
+            .fold(String::new(), |path, segment| path + ":" + &segment)
+    }
+}
+
+const SETTINGS_FILES: [&str; 2] = ["settings.gradle.kts", "settings.gradle"];
+
+/// The builds the build at `root` includes, transitively, each once, read
+/// from the settings files' `includeBuild("…")` / `includeBuild '…'`
+/// string literals (a path computed in code isn't seen); never `root`.
+pub fn included_builds(root: &Path) -> Vec<IncludedBuild> {
+    let root = lexically_normal(root);
+    let mut found: Vec<IncludedBuild> = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(build) = pending.pop() {
+        for directory in included_by(&build) {
+            let seen = directory == root || found.iter().any(|known| known.directory == directory);
+            if seen || !directory.is_dir() {
+                continue;
+            }
+            let Some(name) = directory.file_name() else {
+                continue;
+            };
+            found.push(IncludedBuild {
+                name: name.to_string_lossy().into_owned(),
+                directory: directory.clone(),
+            });
+            pending.push(directory);
+        }
+    }
+    found
+}
+
+/// The directories the settings file of the build at `build` includes.
+fn included_by(build: &Path) -> Vec<PathBuf> {
+    let Some(text) = SETTINGS_FILES
+        .iter()
+        .find_map(|name| std::fs::read_to_string(build.join(name)).ok())
+    else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| {
+            line.match_indices("includeBuild")
+                .map(move |(at, _)| &line[at..])
+        })
+        .filter_map(|call| {
+            let arguments = call["includeBuild".len()..].trim_start();
+            let arguments = arguments
+                .strip_prefix('(')
+                .unwrap_or(arguments)
+                .trim_start();
+            let quote = arguments
+                .chars()
+                .next()
+                .filter(|char| *char == '"' || *char == '\'')?;
+            let literal = &arguments[1..];
+            let end = literal.find(quote)?;
+            Some(lexically_normal(&build.join(&literal[..end])))
+        })
+        .collect()
+}
+
+/// `path` with its `.` and `..` resolved by name, without the disk.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
 /// A Gradle version's feature release: `8.10.2` is 8.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GradleVersion {
@@ -256,6 +357,48 @@ mod tests {
             assert_eq!(wrapper_version(&root), expected, "{url}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn included_builds_are_read_from_the_settings_transitively() {
+        let workspace = scratch("included-builds");
+        let root = workspace.join("main");
+        std::fs::create_dir_all(root.join("build-logic")).unwrap();
+        std::fs::create_dir_all(workspace.join("shared")).unwrap();
+        std::fs::create_dir_all(workspace.join("third")).unwrap();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "pluginManagement {\n    includeBuild(\"build-logic\")\n}\n\
+             // includeBuild(\"../commented-out\")\n\
+             includeBuild( \"../shared\" ) { name = \"shared\" }\n\
+             includeBuild(\"../missing\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join("shared/settings.gradle"),
+            "includeBuild '../third'\nincludeBuild '../main'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join("third/settings.gradle.kts"),
+            "includeBuild(\"../shared\")\n",
+        )
+        .unwrap();
+        let builds = included_builds(&root);
+        let names: Vec<&str> = builds.iter().map(|build| build.name.as_str()).collect();
+        assert_eq!(names, ["build-logic", "shared", "third"]);
+        assert_eq!(builds[1].directory, workspace.join("shared"));
+        assert_eq!(builds[1].module_path(&workspace.join("shared")), ":shared");
+        assert_eq!(
+            builds[1].module_path(&workspace.join("shared/libs/core")),
+            ":shared:libs:core"
+        );
+        let from_third: Vec<String> = included_builds(&workspace.join("third"))
+            .into_iter()
+            .map(|build| build.name)
+            .collect();
+        assert_eq!(from_third, ["shared", "main", "build-logic"]);
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 
     #[test]

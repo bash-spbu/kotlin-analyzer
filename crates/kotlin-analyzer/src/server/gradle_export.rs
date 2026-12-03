@@ -175,8 +175,20 @@ fn stamp_for(script: &str, newest: Option<SystemTime>) -> String {
     format!("script {script_hash:016x} build {build_files}")
 }
 
-/// The newest modification time among the build files under `root`.
+/// The newest modification time among the build files under `root` and
+/// under the builds it includes outside it.
 fn newest_build_file(root: &Path) -> Option<SystemTime> {
+    let outside_root = project_model::gradle::included_builds(root)
+        .into_iter()
+        .map(|build| build.directory)
+        .filter(|directory| !directory.starts_with(root));
+    std::iter::once(root.to_path_buf())
+        .chain(outside_root)
+        .filter_map(|directory| newest_build_file_under(&directory))
+        .max()
+}
+
+fn newest_build_file_under(root: &Path) -> Option<SystemTime> {
     WalkDir::new(root)
         .into_iter()
         .filter_entry(|entry| {
@@ -302,6 +314,39 @@ mod tests {
         );
         assert!(!is_gradle_build(&root));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_build_file_of_an_included_build_outside_the_root_makes_the_model_stale() {
+        let workspace = std::env::temp_dir().join(format!(
+            "kotlin-analyzer-export-included-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&workspace);
+        let root = workspace.join("main");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(workspace.join("shared/lib")).unwrap();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "includeBuild(\"../shared\")\n",
+        )
+        .unwrap();
+        let included_build_file = workspace.join("shared/lib/build.gradle.kts");
+        std::fs::write(&included_build_file, "").unwrap();
+        let model = root.join("project.json");
+        std::fs::write(&model, "{}").unwrap();
+        std::fs::write(stamp_path(&model), stamp(newest_build_file(&root))).unwrap();
+        assert!(!is_stale(&model, newest_build_file(&root)));
+
+        let future = SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&included_build_file)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+        assert!(is_stale(&model, newest_build_file(&root)));
+        std::fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[cfg(unix)]

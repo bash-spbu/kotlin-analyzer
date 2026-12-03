@@ -57,7 +57,17 @@ reported in it (diagnostics.md).
    Paths are relative to the root unless absolute. `buildDirectory` is the
    module's `layout.buildDirectory` (`<directory>/build` when absent). Libraries carry exactly the
    versions the build resolves for that source set — never "the newest in the
-   Gradle cache".
+   Gradle cache". A file dependency (`files("libs/x.jar")`, `gradleApi()`)
+   is a library without `coordinates`.
+
+   **Included builds** (`includeBuild(…)` in the settings, in
+   `pluginManagement` too, and the builds those include) are exported with
+   the root build: a module's `path` is its path in the build tree — the
+   included build's name, then its project path (`:shared`, `:shared:lib`) —
+   and a dependency the build substitutes with an included build's project
+   (`implementation("demo:lib")` → `:shared:lib`) is a module dependency on
+   it, not a library. Their sources are the workspace's own wherever they
+   are, inside the root or beside it.
 
    The init script reads three kinds of module:
    - **JVM** — the `java` plugin's source sets (Java, Kotlin/JVM, Spring…);
@@ -128,13 +138,16 @@ reported in it (diagnostics.md).
    did (a newer one exports more: compiler options): the newest build
    file's modification time and the script's hash are recorded next to
    the model (`project.stamp`) and compared — at startup and on reload —
-   off the main thread. (Comparing
+   off the main thread; build files of included builds outside the root
+   count too. (Comparing
    with the model's own time would export forever after a build file
    stamped in the future.) A failed export is reported with
    `window/showMessage`. `gradleExport: false` turns this off.
 2. **Fallback by convention** when the file is missing: every directory with a
    `build.gradle(.kts)` is a module; `src/<set>/kotlin` and `src/<set>/java`
-   are source directories of source set `<set>`; no module dependencies are
+   are source directories of source set `<set>`, and so for the builds the
+   settings include (`includeBuild("…")` with a string literal) outside
+   the root, named by their build-tree path (`:shared:lib`); no module dependencies are
    known, so every module sees every other module's main code; libraries are
    unknown (navigation into libraries is limited, diagnostics that need
    library completeness stay silent). A source set is a test one when its

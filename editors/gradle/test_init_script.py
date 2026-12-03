@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Runs kotlin-analyzer.init.gradle on fixtures/multiplatform and checks the
-model it exports. Needs Gradle 9 (GRADLE, else `gradle` on the PATH) and the
+"""Runs kotlin-analyzer.init.gradle on fixtures/multiplatform and
+fixtures/composite and checks the models it exports. Needs Gradle 9 (GRADLE, else `gradle` on the PATH) and the
 network for the Kotlin plugin, so it isn't part of `cargo xtask check`:
 
     python3 -I editors/gradle/test_init_script.py
@@ -18,10 +18,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIXTURE = HERE / "fixtures" / "multiplatform"
+FIXTURES = HERE / "fixtures"
 INIT_SCRIPT = HERE / "kotlin-analyzer.init.gradle"
 EXPORT_ARGUMENTS = [
     "--quiet",
@@ -31,13 +32,17 @@ EXPORT_ARGUMENTS = [
 ]
 
 
-def exported_model() -> dict:
+def exported_model(fixture: str, root: str = ".", prepare=lambda copy: None) -> dict:
+    """The model exported from the fixture's build at `root` (relative to
+    the fixture), after `prepare` got the fixture's copy."""
     gradle = os.environ.get("GRADLE") or shutil.which("gradle")
     if gradle is None:
         raise unittest.SkipTest("no Gradle: set GRADLE or put gradle on the PATH")
     with tempfile.TemporaryDirectory() as scratch:
-        build = Path(scratch) / "multiplatform"
-        shutil.copytree(FIXTURE, build)
+        copy = Path(scratch) / fixture
+        shutil.copytree(FIXTURES / fixture, copy)
+        prepare(copy)
+        build = copy / root
         output = Path(scratch) / "project.json"
         subprocess.run(
             [gradle, *EXPORT_ARGUMENTS, "--init-script", str(INIT_SCRIPT), "kotlinAnalyzerModel",
@@ -52,7 +57,7 @@ class MultiplatformExportTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.model = exported_model()
+        cls.model = exported_model("multiplatform")
 
     def source_set(self, module: str, name: str) -> dict:
         found = next(module_entry for module_entry in self.model["modules"] if module_entry["path"] == module)
@@ -128,6 +133,48 @@ class MultiplatformExportTest(unittest.TestCase):
         self.assertIn("compilerOptions", self.source_set(":core", "jsMain"))
         # languageSettings.optIn counts too.
         self.assertIn("kotlin.ExperimentalStdlibApi", core["optIn"])
+
+
+def write_local_jar(copy: Path) -> None:
+    """The jar `:app` depends on as a file: a class in a ZIP."""
+    jar = copy / "main" / "libs" / "local.jar"
+    jar.parent.mkdir(parents=True)
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("local/Local.class", b"")
+
+
+class CompositeExportTest(unittest.TestCase):
+    model: dict
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.model = exported_model("composite", root="main", prepare=write_local_jar)
+
+    def module(self, path: str) -> dict:
+        return next(module_entry for module_entry in self.model["modules"] if module_entry["path"] == path)
+
+    def main_source_set(self, path: str) -> dict:
+        return next(entry for entry in self.module(path)["sourceSets"] if entry["name"] == "main")
+
+    def test_included_builds_modules_are_exported_by_their_build_tree_path(self) -> None:
+        paths = {module_entry["path"] for module_entry in self.model["modules"]}
+        self.assertTrue({":", ":app", ":build-logic", ":shared", ":shared:lib", ":third", ":third:util"} <= paths, paths)
+        self.assertTrue(self.module(":shared:lib")["directory"].endswith("shared/lib"))
+
+    def test_a_dependency_an_included_build_substitutes_reaches_its_project(self) -> None:
+        def dependencies(path: str) -> set[str]:
+            return {dependency["module"] for dependency in self.main_source_set(path)["moduleDependencies"]}
+        self.assertIn(":shared:lib", dependencies(":app"))
+        self.assertIn(":third:util", dependencies(":shared:lib"))
+        coordinates = {library["coordinates"] for library in self.main_source_set(":app")["libraries"]}
+        self.assertNotIn("composite:lib:1.0", coordinates)
+
+    def test_file_dependencies_are_libraries_without_coordinates(self) -> None:
+        jars = {Path(library["jar"]).name: library["coordinates"] for library in self.main_source_set(":app")["libraries"]}
+        self.assertIn("local.jar", jars)
+        self.assertIsNone(jars["local.jar"])
+        build_logic = {Path(library["jar"]).name for library in self.main_source_set(":build-logic")["libraries"]}
+        self.assertTrue(any(name.startswith("gradle-api-") for name in build_logic), build_logic)
 
 
 if __name__ == "__main__":
