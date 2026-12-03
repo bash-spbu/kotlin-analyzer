@@ -1564,6 +1564,7 @@ impl GlobalState {
             .map(|glob| (*glob).to_owned())
             .collect();
         globs.extend(gradle_export::build_file_globs());
+        globs.push("**/pom.xml".to_owned());
         globs.push("**/.kotlin-analyzer/project.json".to_owned());
         if let Some(model) = &self.project_json {
             globs.push(model.display().to_string());
@@ -1586,8 +1587,8 @@ impl GlobalState {
     }
 
     /// Files changed on disk: sources not open in the editor are read
-    /// again; a build file may change the model (exported again if so), the
-    /// model file itself reloads the workspace.
+    /// again; a Gradle build file may change the model (exported again if
+    /// so), the model file itself or a Maven POM reloads the workspace.
     fn on_watched_files(&mut self, changes: Vec<lsp_types::FileEvent>) {
         let mut model_changed = false;
         let mut build_changed = false;
@@ -1598,7 +1599,7 @@ impl GlobalState {
             let Some(path) = convert::path_of(&change.uri) else {
                 continue;
             };
-            if self.is_model_file(&path) {
+            if self.is_model_file(&path) || project_model::maven::is_pom(&path) {
                 model_changed = true;
                 continue;
             }

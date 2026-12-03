@@ -69,7 +69,7 @@ Features:
 | Source | open, Apache-2.0 | partly closed source, Apache-2.0 | open, MIT |
 | Kotlin Multiplatform | yes (`expect`/`actual`, per source set) | planned | no |
 | Android | yes (variants, SDK, `R`) | experimental | no |
-| Build systems | Gradle; others by directory layout | Gradle, Maven | Gradle, Maven |
+| Build systems | Gradle; Maven modules from the POMs (no libraries yet); others by directory layout | Gradle, Maven | Gradle, Maven |
 | Editors with its own extension | VS Code, Neovim, Helix, Zed, Claude Code | VS Code; scripts for others | VS Code |
 | Diagnostics | only what it is sure of: imports, calls, nullability, `when`, packages | the full compiler's, with IntelliJ's quick fixes | the compiler's |
 | Refactorings | rename, formatting (ktrs or ktfmt) | rename, formatting, organize imports | rename |
@@ -104,7 +104,10 @@ These may need work; your agent can usually add it (see above):
   there.
 - **Old toolchains:** JDK 8–17, Kotlin 1.x and the K1 compiler, Gradle 7
   and older.
-- **Other builds:** Maven, Bazel, Amper and plain `kotlinc`, which get only
+- **Maven:** modules, source directories and module dependencies are read
+  from the POMs (Maven isn't run), but libraries aren't, so names from them
+  stay unknown and the checks that need them are silent.
+- **Other builds:** Bazel, Amper and plain `kotlinc`, which get only
   the module layout guessed from the directories. Groovy-DSL Gradle builds,
   `buildSrc` and composite builds are exported but have not been exercised.
 - **Other code:** generated sources before the first build (KSP, kapt,

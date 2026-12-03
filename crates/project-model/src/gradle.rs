@@ -154,65 +154,6 @@ pub fn own_entries(build: &Path) -> impl Iterator<Item = walkdir::DirEntry> + us
         .filter_map(Result::ok)
 }
 
-/// The Gradle builds a workspace folder holds, the folder first when it
-/// is one: every directory below it with a settings file that no build
-/// before it includes, then every one with a build file alone that is in
-/// none of those (Gradle 8 runs it as a build of its own) — never under a
-/// `src` directory (a test's fixture builds) or `buildSrc`. A folder
-/// holding none is itself (its directories read by convention).
-pub fn builds_in(folder: &Path) -> Vec<PathBuf> {
-    let folder = lexically_normal(folder);
-    let directories: Vec<PathBuf> = walkdir::WalkDir::new(&folder)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            let skipped = entry.file_type().is_dir()
-                && (crate::convention::is_excluded_directory(&name)
-                    || name == "src"
-                    || name == "buildSrc");
-            entry.depth() == 0 || !skipped
-        })
-        .filter_map(Result::ok)
-        .filter(|entry| entry.depth() > 0 && entry.file_type().is_dir())
-        .map(walkdir::DirEntry::into_path)
-        .collect();
-    let with_settings = directories
-        .iter()
-        .filter(|directory| has_settings(directory));
-    let candidates = std::iter::once(&folder)
-        .filter(|folder| is_build(folder))
-        .chain(with_settings);
-    let mut builds: Vec<PathBuf> = Vec::new();
-    // The directories builds already found own: theirs and their
-    // included builds'.
-    let mut owned: Vec<PathBuf> = Vec::new();
-    for candidate in candidates {
-        if owned.contains(candidate) {
-            continue;
-        }
-        owned.push(candidate.clone());
-        owned.extend(
-            included_builds(candidate)
-                .into_iter()
-                .map(|build| build.directory),
-        );
-        builds.push(candidate.clone());
-    }
-    for directory in &directories {
-        let build_file_alone = is_build(directory) && !has_settings(directory);
-        let in_a_build = owned.iter().any(|owner| directory.starts_with(owner));
-        if build_file_alone && !in_a_build {
-            owned.push(directory.clone());
-            builds.push(directory.clone());
-        }
-    }
-    if builds.is_empty() {
-        builds.push(folder);
-    }
-    builds
-}
-
 /// The builds the build at `root` includes, transitively, each once, read
 /// from the settings files' `includeBuild("…")` / `includeBuild '…'`
 /// string literals (a path computed in code isn't seen); never `root`.
@@ -271,7 +212,7 @@ fn included_by(build: &Path) -> Vec<PathBuf> {
 }
 
 /// `path` with its `.` and `..` resolved by name, without the disk.
-fn lexically_normal(path: &Path) -> PathBuf {
+pub(crate) fn lexically_normal(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in path.components() {
         match component {
@@ -492,63 +433,6 @@ mod tests {
             .collect();
         assert_eq!(from_third, ["shared", "main", "build-logic"]);
         let _ = std::fs::remove_dir_all(&workspace);
-    }
-
-    #[test]
-    fn a_folder_holds_its_own_build_and_the_separate_ones_below_it() {
-        let folder = scratch("separate-builds");
-        let write = |relative: &str, text: &str| {
-            let file = folder.join(relative);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, text).unwrap();
-        };
-        write(
-            "settings.gradle.kts",
-            "includeBuild(\"tools/build-logic\")\n",
-        );
-        write("tools/build-logic/settings.gradle.kts", "");
-        write(
-            "samples/demo/settings.gradle",
-            "includeBuild '../../services/b'\n",
-        );
-        write("services/a/settings.gradle.kts", "");
-        write("services/b/settings.gradle.kts", "");
-        // A test's fixture build, generated output, buildSrc: not builds.
-        write("app/src/test/resources/fixture/settings.gradle.kts", "");
-        write("app/build/tmp/settings.gradle.kts", "");
-        write("buildSrc/settings.gradle.kts", "");
-        // Modules of builds found: not builds of their own.
-        write("app/build.gradle.kts", "");
-        write("services/a/core/build.gradle.kts", "");
-        write("tools/build-logic/convention/build.gradle.kts", "");
-        let builds = builds_in(&folder);
-        assert_eq!(
-            builds,
-            [
-                folder.clone(),
-                folder.join("samples/demo"),
-                folder.join("services/a"),
-            ],
-            "the root's included build-logic and demo's included b aren't separate"
-        );
-
-        std::fs::remove_file(folder.join("settings.gradle.kts")).unwrap();
-        let without_root_build = builds_in(&folder);
-        assert_eq!(
-            without_root_build,
-            [
-                folder.join("samples/demo"),
-                folder.join("services/a"),
-                folder.join("tools/build-logic"),
-                folder.join("app"),
-            ],
-            "a build file alone outside every build is a build of its own"
-        );
-
-        let empty = scratch("no-builds");
-        assert_eq!(builds_in(&empty), std::slice::from_ref(&empty));
-        let _ = std::fs::remove_dir_all(&folder);
-        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

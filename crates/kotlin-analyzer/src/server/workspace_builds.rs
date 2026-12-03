@@ -27,14 +27,14 @@ impl ModelFiles {
 
     /// The builds `folders` hold, each once, the folders' order kept: a
     /// folder with a given model is one; another is its builds
-    /// ([`project_model::gradle::builds_in`]).
+    /// ([`project_model::builds_in`]).
     pub(super) fn builds(&self, folders: &[PathBuf]) -> Vec<PathBuf> {
         let mut builds: Vec<PathBuf> = Vec::new();
         for folder in folders {
             let held = if self.is_given(folder) {
                 vec![folder.clone()]
             } else {
-                project_model::gradle::builds_in(folder)
+                project_model::builds_in(folder)
             };
             for build in held {
                 if !builds.contains(&build) {

@@ -180,16 +180,14 @@ pub(crate) fn parse(root: &Path, text: &str) -> Result<ProjectModel, LoadError> 
             None => Module::default_build_directory(&directory),
         };
         modules.push(Module {
-            gradle_path: module.path.clone(),
+            name: module.path.clone(),
             directory,
             build_directory,
             source_sets: ids,
         });
     }
     let find = |module_path: &str, source_set_name: &str| -> Option<SourceSetId> {
-        let module = modules
-            .iter()
-            .find(|module| module.gradle_path == module_path)?;
+        let module = modules.iter().find(|module| module.name == module_path)?;
         module
             .source_sets
             .iter()

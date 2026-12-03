@@ -198,14 +198,11 @@ fn model_of(files: &[FixtureFile]) -> ProjectModel {
     let mut declared_dependencies: Vec<(SourceSetId, Vec<(String, String)>)> = Vec::new();
     let in_source_sets = files.iter().filter(|file| file.standalone.is_none());
     for file in in_source_sets {
-        let module_index = match modules
-            .iter()
-            .position(|module| module.gradle_path == file.module)
-        {
+        let module_index = match modules.iter().position(|module| module.name == file.module) {
             Some(index) => index,
             None => {
                 modules.push(Module {
-                    gradle_path: file.module.clone(),
+                    name: file.module.clone(),
                     directory: PathBuf::from("/"),
                     build_directory: PathBuf::from("/build"),
                     source_sets: Vec::new(),
@@ -268,7 +265,7 @@ fn model_of(files: &[FixtureFile]) -> ProjectModel {
         for (module, set) in dependencies {
             let target = modules
                 .iter()
-                .find(|candidate| candidate.gradle_path == module)
+                .find(|candidate| candidate.name == module)
                 .and_then(|candidate| {
                     candidate
                         .source_sets

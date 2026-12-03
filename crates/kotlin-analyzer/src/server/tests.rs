@@ -1051,6 +1051,46 @@ fn a_folder_of_separate_builds_reads_each_builds_own_model() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+#[test]
+fn a_maven_build_is_read_from_its_poms_and_again_when_one_changes() {
+    let root = workspace("maven");
+    let pom = |build: &str| {
+        format!(
+            "<project><groupId>org.example</groupId><artifactId>shop</artifactId>{build}</project>"
+        )
+    };
+    std::fs::write(root.join("pom.xml"), pom("")).unwrap();
+    std::fs::write(
+        root.join("src/main/kotlin/app/Shop.kt"),
+        "package app\nclass Shop\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("generated/app")).unwrap();
+    std::fs::write(
+        root.join("generated/app/Stub.kt"),
+        "package app\nclass Stub\n",
+    )
+    .unwrap();
+    let mut client = Client::start(&root);
+    client.wait_for_load(1);
+    assert_eq!(client.workspace_symbols("Shop"), vec!["Shop"]);
+    assert!(client.workspace_symbols("Stub").is_empty());
+
+    std::fs::write(
+        root.join("pom.xml"),
+        pom("<build><sourceDirectory>generated</sourceDirectory></build>"),
+    )
+    .unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&root.join("pom.xml")), "type": 2 }] }),
+    );
+    client.wait_for_load(2);
+    assert_eq!(client.workspace_symbols("Stub"), vec!["Stub"]);
+    client.shut_down();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// An executable script at `path` that runs `body` (`/bin/sh`).
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {

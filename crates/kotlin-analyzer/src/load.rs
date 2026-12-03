@@ -46,7 +46,7 @@ pub fn read_workspace(
     if given {
         return read_workspaces(&[(root.to_path_buf(), project_json.map(Path::to_path_buf))]);
     }
-    let builds: Vec<(PathBuf, Option<PathBuf>)> = project_model::gradle::builds_in(root)
+    let builds: Vec<(PathBuf, Option<PathBuf>)> = project_model::builds_in(root)
         .into_iter()
         .map(|build| (build, None))
         .collect();
@@ -287,20 +287,25 @@ fn java_version(home: &Path) -> Option<u32> {
     major.parse().ok()
 }
 
-/// Every Kotlin and Java file under the model's source directories.
+/// Every Kotlin and Java file under the model's source directories: in
+/// any directory below one — a package named `build` included — but a
+/// module's build directory or one that never holds sources.
 pub fn source_paths(model: &ProjectModel) -> Vec<PathBuf> {
+    let build_directories: FxHashSet<&Path> = model
+        .modules
+        .iter()
+        .map(|module| module.build_directory.as_path())
+        .collect();
     let mut paths: Vec<PathBuf> = model
         .all_source_directories()
         .flat_map(|(_, directory)| {
             walkdir::WalkDir::new(directory)
                 .into_iter()
                 .filter_entry(|entry| {
-                    let nested_excluded = entry.depth() > 0
-                        && entry.file_type().is_dir()
-                        && project_model::is_excluded_directory(
-                            &entry.file_name().to_string_lossy(),
-                        );
-                    !nested_excluded
+                    let nested_directory = entry.depth() > 0 && entry.file_type().is_dir();
+                    let skipped = build_directories.contains(entry.path())
+                        || project_model::never_holds_sources(&entry.file_name().to_string_lossy());
+                    !(nested_directory && skipped)
                 })
                 .filter_map(Result::ok)
                 .filter(|entry| entry.file_type().is_file())
@@ -452,6 +457,76 @@ mod tests {
     }
 
     #[test]
+    fn a_package_named_like_build_output_is_read_but_a_modules_build_directory_is_not() {
+        let root = std::env::temp_dir().join(format!(
+            "kotlin-analyzer-load-build-package-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let read = [
+            "src/main/kotlin/build/ModelBuild.kt",
+            "src/main/kotlin/app/target/Target.kt",
+            "src/main/kotlin/app/out/Output.kt",
+            "Script.kt",
+        ];
+        let skipped = [
+            "build/generated/Stale.kt",
+            "src/main/kotlin/.idea/Workspace.kt",
+            "src/main/kotlin/node_modules/lib/Vendored.kt",
+            ".gradle/kotlin/Accessors.kt",
+        ];
+        for relative in read.iter().chain(&skipped) {
+            let file = root.join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "class Any\n").unwrap();
+        }
+        let source_set = project_model::SourceSet {
+            id: project_model::SourceSetId(0),
+            module: project_model::ModuleId(0),
+            name: "main".to_owned(),
+            kind: project_model::SourceSetKind::Main,
+            platform: project_model::Platform::Jvm,
+            // The module's own directory is a source directory too, with
+            // its build directory below it.
+            directories: vec![root.join("src/main/kotlin"), root.clone()],
+            dependencies: Vec::new(),
+            libraries: Vec::new(),
+            classpath: project_model::Classpath::Complete,
+            compiler: project_model::CompilerOptions::default(),
+        };
+        let model_of = |source_set: project_model::SourceSet| {
+            ProjectModel::new(
+                root.clone(),
+                project_model::ModelOrigin::GradleExport,
+                vec![project_model::Module {
+                    name: ":".to_owned(),
+                    directory: root.clone(),
+                    build_directory: project_model::Module::default_build_directory(&root),
+                    source_sets: vec![project_model::SourceSetId(0)],
+                }],
+                vec![source_set],
+                None,
+            )
+        };
+        let mut expected: Vec<PathBuf> = read.iter().map(|relative| root.join(relative)).collect();
+        expected.sort();
+        assert_eq!(source_paths(&model_of(source_set.clone())), expected);
+
+        // A build directory listed as a source directory is read.
+        let mut listing_the_build_directory = source_set;
+        listing_the_build_directory
+            .directories
+            .push(root.join("build"));
+        expected.push(root.join("build/generated/Stale.kt"));
+        expected.sort();
+        assert_eq!(
+            source_paths(&model_of(listing_the_build_directory)),
+            expected
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_workspace_of_separate_builds_reads_every_build() {
         let root = std::env::temp_dir().join(format!(
             "kotlin-analyzer-load-builds-{}",
@@ -474,7 +549,7 @@ mod tests {
             .model
             .modules
             .iter()
-            .map(|module| module.gradle_path.as_str())
+            .map(|module| module.name.as_str())
             .collect();
         paths.sort();
         assert_eq!(paths, [":", ":api"]);

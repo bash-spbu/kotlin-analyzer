@@ -1,14 +1,16 @@
-//! What a workspace consists of: Gradle modules, their source sets (main,
-//! test, test fixtures — generated directories included), which source sets
-//! each one sees, each one's libraries, and the JDK.
+//! What a workspace consists of: Gradle or Maven modules, their source sets
+//! (main, test, test fixtures — generated directories included), which
+//! source sets each one sees, each one's libraries, and the JDK.
 //!
 //! Read from `.kotlin-analyzer/project.json`, which the Gradle init script in
-//! `editors/gradle` writes; guessed from directory conventions when it is
-//! missing. See `docs/spec/project-model.md`.
+//! `editors/gradle` writes; from the POMs of a Maven build; guessed from
+//! directory conventions otherwise. See `docs/spec/project-model.md`.
 
+mod builds;
 mod convention;
 pub mod gradle;
 pub mod jdk;
+pub mod maven;
 mod project_json;
 pub mod user_directories;
 
@@ -16,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
 
-pub use convention::is_excluded_directory;
+pub use builds::builds_in;
+pub use convention::{is_excluded_directory, never_holds_sources};
 
 /// Where the model's facts came from — how far they can be trusted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +30,9 @@ pub enum ModelOrigin {
     /// Guessed from directory layout: every module may see every other one,
     /// and libraries are unknown.
     DirectoryConvention,
+    /// Read from a Maven build's POMs: module dependencies are the build's
+    /// own, libraries are unknown.
+    MavenPoms,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -37,8 +43,9 @@ pub struct SourceSetId(pub u32);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Module {
-    /// The Gradle project path, `:payments:api` (`:` for the root project).
-    pub gradle_path: String,
+    /// The module's name in its build: a Gradle project path, `:payments:api`
+    /// (`:` for the root project), or a Maven project's `artifactId`.
+    pub name: String,
     pub directory: PathBuf,
     /// Where the build writes its output (`build/` unless the build moves
     /// it): a source directory under it is generated.
@@ -308,7 +315,8 @@ pub fn project_json_in(root: &Path) -> PathBuf {
 
 impl ProjectModel {
     /// The Gradle export when there is one (or `project_json` overrides
-    /// where it is read from), otherwise directory conventions.
+    /// where it is read from), else the POMs of a Maven build, else
+    /// directory conventions.
     pub fn load(root: &Path, project_json: Option<&Path>) -> Result<ProjectModel, LoadError> {
         let exported = project_json
             .map(Path::to_path_buf)
@@ -316,6 +324,9 @@ impl ProjectModel {
         if exported.is_file() {
             let text = std::fs::read_to_string(&exported).map_err(LoadError::Unreadable)?;
             return project_json::parse(root, &text);
+        }
+        if maven::is_build(root) {
+            return Ok(maven::read(root));
         }
         Ok(convention::discover(root))
     }
@@ -531,7 +542,7 @@ mod combine_tests {
             PathBuf::from(root),
             ModelOrigin::DirectoryConvention,
             vec![Module {
-                gradle_path: format!(":{name}"),
+                name: format!(":{name}"),
                 directory: PathBuf::from(root),
                 build_directory: Module::default_build_directory(Path::new(root)),
                 source_sets: vec![SourceSetId(0), SourceSetId(1)],

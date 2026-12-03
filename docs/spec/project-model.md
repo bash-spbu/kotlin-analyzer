@@ -16,6 +16,10 @@ monorepo of services), or both. Its **builds** are:
   belongs to the build including it;
 - every directory with a build file alone (Gradle 8 runs it as a build of
   its own) that is in none of those builds;
+- every directory with a `pom.xml` (and no Gradle settings or build file)
+  that is in none of those builds and no module of a Maven build before it
+  — a Maven build is its root project and the modules it lists (Where the
+  model comes from);
 
 never under a `src` directory (a test's fixture builds), `buildSrc` or an
 excluded directory (Files). A folder holding none is one build, read by
@@ -30,7 +34,7 @@ are. A build's modules see only its own and its included builds' code. The
 
 ## Modules and source sets
 
-A **module** is a Gradle project (`:payments:api`). Each module has **source
+A **module** is a Gradle project (`:payments:api`) or a Maven project (`payments-api`). Each module has **source
 sets**; the ones that matter:
 
 | source set | sees | seen by |
@@ -188,6 +192,40 @@ reported in it (diagnostics.md).
    Android's build types and flavours). Kotlin Multiplatform's common source
    sets (`common…`) see only common code, never the platform source sets
    built on them.
+3. **Maven** (a build with a `pom.xml` and no Gradle settings or build
+   file): read from the POMs; Maven is never run. Its **modules** are the
+   root project and the ones its `<modules>` list — in a `<profile>` too —
+   and theirs, transitively; each is named by its `artifactId`, with its
+   build directory `target` (or `<build><directory>`). Source set `main`
+   has `src/main/kotlin`, `src/main/java`, `<build><sourceDirectory>`, the
+   `<sourceDirs>` of the kotlin-maven-plugin (of the plugin, or of an
+   execution of goal `compile` or `kapt`) and the `<sources>` of the
+   build-helper-maven-plugin's `add-source`; `test` has `src/test/kotlin`,
+   `src/test/java`, `<build><testSourceDirectory>`, the kotlin-maven-plugin's
+   `test-compile` and `test-kapt` `<sourceDirs>` and build-helper's
+   `add-test-source` `<sources>`. A path may use `${project.basedir}`,
+   `${basedir}`, `${project.build.directory}` and the `<properties>` of the
+   POM and its parents; a path using anything else, or a directory that
+   doesn't exist, is left out. A source directory under the build
+   directory is generated (as under Gradle's `build/`).
+
+   A module has what its own POM declares and what its parents in the
+   build declare — `groupId`, `<properties>`, `<dependencies>`, source
+   directories — the nearer one winning a property. Its parent is the POM
+   at `<parent><relativePath>` (`../pom.xml` when not given) when that one's
+   `groupId:artifactId` is the `<parent>`'s. A `<dependency>` on another
+   module of the build (by `groupId:artifactId`; `${project.groupId}` is
+   the module's own) is a module dependency:
+
+   | the dependency | seen by |
+   |---|---|
+   | scope `compile` (the default), `provided`, `system` | main (and so test) |
+   | scope `test`, `runtime` | test only |
+   | `<type>test-jar</type>` or `<classifier>tests</classifier>` | as its scope says — the module's test code, not its main code |
+
+   A module's test sees its main. Dependencies on anything else are
+   libraries, which are unknown, as by convention. A `pom.xml` changed on
+   disk reads the workspace again.
 
 
 
@@ -214,4 +252,8 @@ text didn't change. A load started while another runs supersedes it.
 
 `.kt`, `.kts` (Kotlin) and `.java` (Java, read-only analysis). Everything
 under `build/`, `.gradle/`, `.git/`, `node_modules/`, `out/` is ignored unless
-it is a listed source directory.
+it is a listed source directory. Inside a source directory, a directory is
+code whatever its name — a package `build`, `out` or `target` included —
+except a module's build directory and the directories that never hold
+sources: tools' own (`.git`, `.gradle`, `.idea`, `.kotlin`,
+`.kotlin-analyzer`) and `node_modules`.

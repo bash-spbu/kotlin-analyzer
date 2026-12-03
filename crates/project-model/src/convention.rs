@@ -10,12 +10,23 @@ use crate::{
     SourceSetId, SourceSetKind,
 };
 
-/// Directories that never hold workspace sources (unless a model lists one
-/// explicitly, as Gradle does for generated code under `build/`).
+/// Directories outside source directories that hold no workspace sources:
+/// build output by its usual names, and those that never hold sources
+/// (unless a model lists one explicitly, as Gradle does for generated code
+/// under `build/`).
 pub fn is_excluded_directory(name: &str) -> bool {
+    let build_output = matches!(name, "build" | "out" | "target");
+    build_output || never_holds_sources(name)
+}
+
+/// Directories that hold no sources even inside a source directory, where
+/// any other name may be a package (`build`, `target`): tools' own
+/// (`.git`, `.gradle`, `.idea`, `.kotlin`, `.kotlin-analyzer`) and
+/// `node_modules`.
+pub fn never_holds_sources(name: &str) -> bool {
     matches!(
         name,
-        "build" | "out" | "target" | ".gradle" | ".git" | ".idea" | "node_modules" | ".kotlin"
+        ".gradle" | ".git" | ".idea" | "node_modules" | ".kotlin"
     ) || name.starts_with(".kotlin-analyzer")
 }
 
@@ -41,7 +52,7 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
 
     let mut modules = Vec::new();
     let mut source_sets: Vec<SourceSet> = Vec::new();
-    for (directory, gradle_path) in module_directories {
+    for (directory, name) in module_directories {
         let module_id = ModuleId(modules.len() as u32);
         let mut ids = Vec::new();
         for (name, directories) in source_sets_by_convention(&directory) {
@@ -62,7 +73,7 @@ pub(crate) fn discover(root: &Path) -> ProjectModel {
             });
         }
         modules.push(Module {
-            gradle_path,
+            name,
             build_directory: Module::default_build_directory(&directory),
             directory,
             source_sets: ids,
@@ -171,11 +182,7 @@ mod tests {
         touch(&root.join("core/src/main/java/C.java"));
 
         let model = discover(&root);
-        let paths: Vec<&str> = model
-            .modules
-            .iter()
-            .map(|m| m.gradle_path.as_str())
-            .collect();
+        let paths: Vec<&str> = model.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(paths, vec![":api", ":core"]);
         let api_test = model
             .source_set_of(&root.join("api/src/test/kotlin/ATest.kt"))
@@ -222,7 +229,7 @@ mod tests {
         let paths: Vec<&str> = model
             .modules
             .iter()
-            .map(|module| module.gradle_path.as_str())
+            .map(|module| module.name.as_str())
             .collect();
         assert_eq!(paths, [":app", ":shared:lib"]);
         let app = model
